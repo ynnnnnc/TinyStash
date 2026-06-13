@@ -39,6 +39,7 @@ yarn-error.*
 # IDE and local artifacts
 .idea/
 .vscode/
+.git-auth/
 *.apk
 *.aab
 
