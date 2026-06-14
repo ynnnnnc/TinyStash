@@ -13,7 +13,11 @@ If you are new to the repository, read in this order:
 1. [../README.md](../README.md)
 2. [../CONTRIBUTING.md](../CONTRIBUTING.md)
 3. [../SECURITY.md](../SECURITY.md)
-4. [codex-open-source-application.md](codex-open-source-application.md)
+4. [architecture-overview.md](architecture-overview.md)
+5. [database-guide.md](database-guide.md)
+6. [cloud-sync.md](cloud-sync.md)
+7. [testing.md](testing.md)
+8. [codex-open-source-application.md](codex-open-source-application.md)
 
 ## Repository Structure
 
@@ -63,11 +67,9 @@ These files are useful for project understanding, but they are not yet normalize
 
 The repository would benefit from adding the following documents over time:
 
-- Architecture overview
-- Database schema and migration guide
-- Cloud sync setup and conflict behavior
 - Build and release guide
-- Testing strategy and coverage map
+- Contributor-friendly screen and feature map
+- Data export and restore guide
 
 ## Maintenance Notes
 
@@ -75,4 +77,3 @@ The repository would benefit from adding the following documents over time:
 - Use this `docs/README.md` as the stable document map for contributors.
 - Add new repository-local documents here when they are created.
 - When a root-workspace planning document becomes stable enough for contributors, promote it into `docs/` with a clearer engineering-focused version.
-
