@@ -1,7 +1,7 @@
 import JSZip from "jszip";
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
-import type { Batch, Category, Container, EventLog, Item } from "../types";
+import { normalizeBackupSnapshot, type BackupSnapshot } from "../domain/backupSnapshot";
 
 const JSON_NAME = "tingstash-backup.json";
 
@@ -34,19 +34,7 @@ function toBytesJson(payload: unknown): number {
 }
 
 /** 导出前快速估算体积（基于现有文件大小，不做二次压缩模拟） */
-export async function estimateZipExportSize(payload: {
-  version: number;
-  exportedAt: string;
-  items: Item[];
-  containers: unknown[];
-  events: unknown[];
-  batches: unknown[];
-  categories: unknown[];
-  expiryWindowDays: number;
-  lowStockThreshold: number;
-  dustDays: number;
-  correctionRules: unknown[];
-}): Promise<ZipExportEstimate> {
+export async function estimateZipExportSize(payload: BackupSnapshot): Promise<ZipExportEstimate> {
   const fileUris = new Set<string>();
   for (const it of payload.items) {
     const uri = it.image_path?.trim();
@@ -73,7 +61,7 @@ export async function estimateZipExportSize(payload: {
   const jsonBytes = toBytesJson({
     ...payload,
     exportKind: "tingstash-zip",
-    version: Math.max(payload.version, 3),
+    version: Math.max(payload.version, 4),
   });
   const totalBytes = jsonBytes + imageBytes;
   return {
@@ -87,19 +75,7 @@ export async function estimateZipExportSize(payload: {
 
 /** 估算原图与压缩版 ZIP 体积（压缩版会逐图按参数重编码后统计） */
 export async function estimateZipExportSizeDual(
-  payload: {
-    version: number;
-    exportedAt: string;
-    items: Item[];
-    containers: unknown[];
-    events: unknown[];
-    batches: unknown[];
-    categories: unknown[];
-    expiryWindowDays: number;
-    lowStockThreshold: number;
-    dustDays: number;
-    correctionRules: unknown[];
-  },
+  payload: BackupSnapshot,
   compress: ZipCompressOptions
 ): Promise<ZipExportDualEstimate> {
   const original = await estimateZipExportSize(payload);
@@ -138,56 +114,20 @@ export async function estimateZipExportSizeDual(
 }
 
 /** 导出 ZIP：JSON + media/* 内嵌图片，items.image_path 改写为 zip 内相对路径 */
-export async function exportDatabaseZip(payload: {
-  version: number;
-  exportedAt: string;
-  items: Item[];
-  containers: unknown[];
-  events: unknown[];
-  batches: unknown[];
-  categories: unknown[];
-  expiryWindowDays: number;
-  lowStockThreshold: number;
-  dustDays: number;
-  correctionRules: unknown[];
-}): Promise<string> {
+export async function exportDatabaseZip(payload: BackupSnapshot): Promise<string> {
   return exportDatabaseZipInternal(payload, null);
 }
 
 /** 导出 ZIP（压缩图片版）：先统一缩放 + 有损压缩，再写入 zip */
 export async function exportDatabaseZipCompressed(
-  payload: {
-    version: number;
-    exportedAt: string;
-    items: Item[];
-    containers: unknown[];
-    events: unknown[];
-    batches: unknown[];
-    categories: unknown[];
-    expiryWindowDays: number;
-    lowStockThreshold: number;
-    dustDays: number;
-    correctionRules: unknown[];
-  },
+  payload: BackupSnapshot,
   options: ZipCompressOptions
 ): Promise<string> {
   return exportDatabaseZipInternal(payload, options);
 }
 
 async function exportDatabaseZipInternal(
-  payload: {
-    version: number;
-    exportedAt: string;
-    items: Item[];
-    containers: unknown[];
-    events: unknown[];
-    batches: unknown[];
-    categories: unknown[];
-    expiryWindowDays: number;
-    lowStockThreshold: number;
-    dustDays: number;
-    correctionRules: unknown[];
-  },
+  payload: BackupSnapshot,
   compress: ZipCompressOptions | null
 ): Promise<string> {
   const zip = new JSZip();
@@ -212,7 +152,7 @@ async function exportDatabaseZipInternal(
   const exportBody = {
     ...payload,
     exportKind: "tingstash-zip" as const,
-    version: Math.max(payload.version, 3),
+    version: Math.max(payload.version, 4),
     items: itemsOut,
   };
 
@@ -252,22 +192,7 @@ async function exportDatabaseZipInternal(
   return path;
 }
 
-export type ParsedZipImport = {
-  items: Item[];
-  containers: Container[];
-  events: EventLog[];
-  batches?: Batch[];
-  categories?: Category[];
-  expiryWindowDays?: number | null;
-  lowStockThreshold?: number | null;
-  dustDays?: number | null;
-  correctionRules?: Array<{
-    rule_type: string;
-    source_text: string;
-    target_text: string;
-    updated_at: string;
-  }>;
-};
+export type ParsedZipImport = BackupSnapshot;
 
 /** 从 ZIP 解析出可交给 importSnapshot 的 payload（图片解压到 documentDirectory） */
 function findJsonEntry(zip: JSZip) {
@@ -285,16 +210,12 @@ export async function parseImportZipFromBase64(zipBase64: string): Promise<Parse
   const jsonEntry = findJsonEntry(zip);
   if (!jsonEntry) throw new Error("ZIP 内未找到 tingstash-backup.json");
   const raw = await jsonEntry.async("string");
-  const parsed = JSON.parse(raw) as ParsedZipImport & { exportKind?: string; items: Item[] };
-
-  if (!parsed?.items || !parsed?.containers || !parsed?.events) {
-    throw new Error("备份 JSON 结构无效");
-  }
+  const parsed = normalizeBackupSnapshot(JSON.parse(raw));
 
   const baseDir = `${FileSystem.documentDirectory}tingstash_restore_media/`;
   await FileSystem.makeDirectoryAsync(baseDir, { intermediates: true }).catch(() => undefined);
 
-  const itemsFixed: Item[] = [];
+  const itemsFixed: BackupSnapshot["items"] = [];
   for (const it of parsed.items) {
     const next = { ...it };
     const p = next.image_path?.trim();
@@ -311,15 +232,5 @@ export async function parseImportZipFromBase64(zipBase64: string): Promise<Parse
     itemsFixed.push(next);
   }
 
-  return {
-    items: itemsFixed,
-    containers: parsed.containers,
-    events: parsed.events,
-    batches: parsed.batches,
-    categories: parsed.categories,
-    expiryWindowDays: parsed.expiryWindowDays ?? null,
-    lowStockThreshold: parsed.lowStockThreshold ?? null,
-    dustDays: parsed.dustDays ?? null,
-    correctionRules: parsed.correctionRules,
-  };
+  return { ...parsed, items: itemsFixed };
 }

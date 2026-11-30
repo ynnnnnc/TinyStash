@@ -59,6 +59,8 @@ export interface Item {
   disposal_recovery?: number | null;
   /** 处置备注/闭环感言 */
   disposal_note?: string | null;
+  /** 服务开始日期（仅服务模式） */
+  service_start_date?: string | null;
 }
 
 export interface Container {
@@ -105,4 +107,12 @@ export interface BatchSummary {
   active_batch_index: number | null;
   active_batch_remaining: number;
   active_batch_total: number;
+}
+
+export interface ServiceUsageRecord {
+  id: number;
+  item_id: number;
+  usage_date: string;
+  note: string | null;
+  created_at: string;
 }

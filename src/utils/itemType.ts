@@ -3,7 +3,7 @@ import type { Item } from "../types";
 export type ItemTypeCode = 0 | 1 | 2; // 0 consumable / 1 durable / 2 service
 
 export function getItemTypeCode(item: Pick<Item, "item_type" | "is_durable">): ItemTypeCode {
-  const v = (item as any).item_type;
+  const v = item.item_type;
   if (v === 0 || v === 1 || v === 2) return v;
   return item.is_durable ? 1 : 0;
 }

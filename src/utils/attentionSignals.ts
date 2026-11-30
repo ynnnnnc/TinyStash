@@ -62,16 +62,8 @@ export function computeAttentionSignals(items: Item[], opts: AttentionOptions) {
           .sort((a, b) => (a.quantity_remaining ?? 0) - (b.quantity_remaining ?? 0))
           .slice(0, 5);
 
-  const dustSuspects =
-    dustDays <= 0
-      ? []
-      : usingDurables
-          .filter((i) => {
-            if (!i.opened_date) return false;
-            if ((i.usage_count ?? 0) > 0) return false;
-            return daysSinceOpen(i.opened_date) >= dustDays;
-          })
-          .slice(0, 5);
+  // 耐用品默认视为持续使用的资产，不纳入“吃灰关注”。保留字段兼容旧备份。
+  const dustSuspects: Item[] = [];
 
   const usingRatio = signalItems.length ? using.length / signalItems.length : 0;
   const urgentCutoff = Math.min(30, expiryWindowDays);

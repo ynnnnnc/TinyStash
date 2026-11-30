@@ -23,7 +23,6 @@ import {
   setDustDays as persistDustDays,
   setExpiryWindowDays as persistExpiryWindowDays,
   setLowStockThreshold as persistLowStockThreshold,
-  updateItem,
   updateItemExpectedCpu,
   updateItemDisposalClosure,
   patchItemTimestamps as persistItemTimestamps,
@@ -40,6 +39,8 @@ import {
   replenishItemWithEvent,
   undoServiceUse as applyUndoServiceUse,
   useItem,
+  updateItemWithEvent,
+  patchItemTimestampsWithEvent,
 } from "../services/events";
 import { computeEligibleAchievementIds } from "../services/achievements";
 
@@ -95,6 +96,7 @@ interface AppDataState {
     misc_tags?: string | null;
     disposal_recovery?: number | null;
     disposal_note?: string | null;
+    service_start_date?: string | null;
   }) => Promise<void>;
   markOpen: (itemId: number) => Promise<void>;
   markUse: (itemId: number, amount?: number) => Promise<void>;
@@ -138,6 +140,7 @@ interface AppDataState {
       misc_tags?: string | null;
       disposal_recovery?: number | null;
       disposal_note?: string | null;
+      service_start_date?: string | null;
     }
   ) => Promise<void>;
   saveDisposalClosure: (itemId: number, recovery: number | null, note: string | null) => Promise<void>;
@@ -372,7 +375,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         await refresh();
       },
       updateExistingItem: async (itemId, input) => {
-        await updateItem(itemId, input);
+        await updateItemWithEvent(itemId, input);
         await refresh();
       },
       saveDisposalClosure: async (itemId, recovery, note) => {
@@ -380,7 +383,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         await refresh();
       },
       patchItemTimestamps: async (itemId, patch) => {
-        await persistItemTimestamps(itemId, patch);
+        await patchItemTimestampsWithEvent(itemId, patch);
         await refresh();
       },
       newlyUnlockedAchievementIds,

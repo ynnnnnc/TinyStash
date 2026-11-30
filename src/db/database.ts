@@ -1,216 +1,35 @@
-import * as SQLite from "expo-sqlite";
-import { AppUser, Batch, BatchSummary, Category, Container, EventLog, Item, ItemStatus } from "../types";
+import type * as SQLite from "expo-sqlite";
+import { AppUser, Batch, BatchSummary, Category, Container, EventLog, Item, ItemStatus, ServiceUsageRecord } from "../types";
+import {
+  BACKUP_SCHEMA_VERSION,
+  normalizeBackupSnapshot,
+  type BackupSnapshot,
+} from "../domain/backupSnapshot";
+import { getDatabase, withExclusiveTransaction } from "../data/local/connection";
+import { runMigrations } from "../data/local/migrations";
 
-const DB_NAME = "tingstash.db";
-let db: SQLite.SQLiteDatabase | null = null;
+let initPromise: Promise<void> | null = null;
 
-async function getDb() {
-  if (!db) {
-    db = await SQLite.openDatabaseAsync(DB_NAME);
-  }
-  return db;
-}
+const getDb = getDatabase;
 
 export async function initDatabase() {
-  const database = await getDb();
-  await database.execAsync(`
-    PRAGMA journal_mode = WAL;
-
-    CREATE TABLE IF NOT EXISTS USERS (
-      id INTEGER PRIMARY KEY NOT NULL,
-      username TEXT NOT NULL,
-      password_hash TEXT,
-      avatar_path TEXT,
-      level INTEGER DEFAULT 1,
-      currency TEXT DEFAULT 'CNY'
-    );
-
-    CREATE TABLE IF NOT EXISTS CONTAINERS (
-      id INTEGER PRIMARY KEY NOT NULL,
-      user_id INTEGER NOT NULL,
-      parent_id INTEGER,
-      name TEXT NOT NULL,
-      capacity_total INTEGER DEFAULT 0,
-      type TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS CATEGORIES (
-      id INTEGER PRIMARY KEY NOT NULL,
-      name TEXT NOT NULL,
-      icon_name TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS ITEMS (
-      id INTEGER PRIMARY KEY NOT NULL,
-      user_id INTEGER NOT NULL,
-      category_id INTEGER,
-      container_id INTEGER,
-      name TEXT NOT NULL,
-      image_path TEXT,
-      icon_emoji TEXT,
-      barcode TEXT,
-      manual_rank INTEGER,
-      original_price REAL NOT NULL,
-      buy_date TEXT NOT NULL,
-      usage_count INTEGER DEFAULT 0,
-      expected_cpu REAL,
-      is_durable INTEGER DEFAULT 1,
-      item_type INTEGER DEFAULT 1,
-      pao_months INTEGER,
-      opened_date TEXT,
-      status TEXT NOT NULL DEFAULT 'stock',
-      residual_estimate REAL NOT NULL DEFAULT 0,
-      quantity_total INTEGER,
-      quantity_remaining INTEGER,
-      unit_label TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS BATCHES (
-      id INTEGER PRIMARY KEY NOT NULL,
-      item_id INTEGER NOT NULL,
-      container_id INTEGER,
-      quantity_total INTEGER NOT NULL,
-      quantity_remaining INTEGER NOT NULL,
-      buy_date TEXT NOT NULL,
-      opened_date TEXT,
-      pao_months INTEGER,
-      status TEXT NOT NULL DEFAULT 'stock',
-      unit_label TEXT,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS EVENTS (
-      id INTEGER PRIMARY KEY NOT NULL,
-      item_id INTEGER NOT NULL,
-      event_type TEXT NOT NULL,
-      note TEXT,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS CORRECTION_RULES (
-      rule_type TEXT NOT NULL,
-      source_text TEXT NOT NULL,
-      target_text TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      PRIMARY KEY (rule_type, source_text)
-    );
-
-    CREATE TABLE IF NOT EXISTS APP_KV (
-      key TEXT PRIMARY KEY NOT NULL,
-      value TEXT NOT NULL
-    );
-  `);
-
-  await database.runAsync(
-    "INSERT OR IGNORE INTO USERS (id, username, level, currency) VALUES (1, ?, 1, 'CNY')",
-    ["主理人"]
-  );
-
-  // Lightweight migration for existing local databases.
-  const itemColumns = await database.getAllAsync<{ name: string }>("PRAGMA table_info(ITEMS)");
-  const hasQuantityTotal = itemColumns.some((c) => c.name === "quantity_total");
-  const hasQuantityRemaining = itemColumns.some((c) => c.name === "quantity_remaining");
-  const hasUnitLabel = itemColumns.some((c) => c.name === "unit_label");
-  if (!hasQuantityTotal) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN quantity_total INTEGER;");
-  }
-  if (!hasQuantityRemaining) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN quantity_remaining INTEGER;");
-  }
-  if (!hasUnitLabel) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN unit_label TEXT;");
-  }
-  const hasIconEmoji = itemColumns.some((c) => c.name === "icon_emoji");
-  if (!hasIconEmoji) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN icon_emoji TEXT;");
-  }
-  const hasBarcode = itemColumns.some((c) => c.name === "barcode");
-  if (!hasBarcode) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN barcode TEXT;");
-  }
-  const hasManualRank = itemColumns.some((c) => c.name === "manual_rank");
-  if (!hasManualRank) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN manual_rank INTEGER;");
+  // 防止重复初始化
+  if (initPromise) {
+    return initPromise;
   }
 
-  const itemColsAfter = await database.getAllAsync<{ name: string }>("PRAGMA table_info(ITEMS)");
-  const itemColNames = new Set(itemColsAfter.map((c) => c.name));
-  if (!itemColNames.has("is_misc_bundle")) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN is_misc_bundle INTEGER NOT NULL DEFAULT 0;");
-  }
-  if (!itemColNames.has("misc_tags")) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN misc_tags TEXT;");
-  }
-  if (!itemColNames.has("item_type")) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN item_type INTEGER DEFAULT 1;");
-    // 旧数据兼容：按 is_durable 回填三分类（0 易耗 / 1 耐用），服务类型后续由录入设置
-    await database.execAsync("UPDATE ITEMS SET item_type = CASE WHEN is_durable = 0 THEN 0 ELSE 1 END WHERE item_type IS NULL;");
-  }
-  if (!itemColNames.has("disposal_recovery")) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN disposal_recovery REAL;");
-  }
-  if (!itemColNames.has("disposal_note")) {
-    await database.execAsync("ALTER TABLE ITEMS ADD COLUMN disposal_note TEXT;");
-  }
-
-  // Backfill for old consumable rows to avoid null-based edge cases.
-  await database.execAsync(`
-    UPDATE ITEMS
-    SET quantity_total = COALESCE(quantity_total, CASE WHEN is_durable = 0 THEN 1 ELSE NULL END),
-        quantity_remaining = COALESCE(quantity_remaining, CASE WHEN is_durable = 0 THEN 1 ELSE NULL END)
-    WHERE is_durable = 0;
-  `);
-
-  // Bootstrap legacy consumables into one batch per item.
-  const batchCount = await database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM BATCHES");
-  if (!batchCount?.count) {
-    const legacyConsumables = await database.getAllAsync<Item>("SELECT * FROM ITEMS WHERE is_durable = 0");
-    for (const item of legacyConsumables) {
-      const total = Math.max(1, item.quantity_total ?? 1);
-      const remaining = Math.max(0, item.quantity_remaining ?? total);
-      await database.runAsync(
-        `INSERT INTO BATCHES (
-          item_id, container_id, quantity_total, quantity_remaining, buy_date, opened_date, pao_months, status, unit_label, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          item.id,
-          item.container_id ?? null,
-          total,
-          remaining,
-          item.buy_date,
-          item.opened_date ?? null,
-          item.pao_months ?? null,
-          item.status,
-          item.unit_label ?? null,
-          new Date().toISOString(),
-        ]
-      );
+  initPromise = (async () => {
+    try {
+      const database = await getDb();
+      await runMigrations(database);
+    } catch (error) {
+      console.error("Database initialization failed:", error);
+      initPromise = null; // 允许重试
+      throw error;
     }
-  }
+  })();
 
-  // 修复旧版逻辑：易耗品库存耗尽时被误标为「已处置」（仅执行一次）。
-  const disposedFixDone = await database.getFirstAsync<{ value: string }>(
-    "SELECT value FROM APP_KV WHERE key = ?",
-    ["migration_disposed_fix_v1"]
-  );
-  if (!disposedFixDone?.value) {
-    await database.execAsync(`
-      UPDATE ITEMS
-      SET status = 'using'
-      WHERE is_durable = 0
-        AND status = 'disposed'
-        AND id NOT IN (
-          SELECT DISTINCT item_id FROM EVENTS
-          WHERE event_type IN ('补录处置', '处置闭环')
-             OR (event_type = '状态变更' AND note LIKE '%已处置%')
-        );
-    `);
-    await database.runAsync(
-      `INSERT INTO APP_KV (key, value) VALUES (?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-      ["migration_disposed_fix_v1", "1"]
-    );
-  }
+  return initPromise;
 }
 
 export async function getItems() {
@@ -344,14 +163,15 @@ export async function createItem(input: {
   misc_tags?: string | null;
   disposal_recovery?: number | null;
   disposal_note?: string | null;
-}) {
-  const database = await getDb();
+  service_start_date?: string | null;
+}, databaseOverride?: SQLite.SQLiteDatabase) {
+  const database = databaseOverride ?? await getDb();
   const result = await database.runAsync(
     `INSERT INTO ITEMS (
       user_id, category_id, container_id, name, image_path, icon_emoji, barcode, manual_rank, original_price, buy_date,
       usage_count, expected_cpu, is_durable, item_type, pao_months, opened_date, status, residual_estimate,
-      quantity_total, quantity_remaining, unit_label, is_misc_bundle, misc_tags, disposal_recovery, disposal_note
-    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      quantity_total, quantity_remaining, unit_label, is_misc_bundle, misc_tags, disposal_recovery, disposal_note, service_start_date
+    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.category_id ?? null,
       input.container_id ?? null,
@@ -377,6 +197,7 @@ export async function createItem(input: {
       input.misc_tags ?? null,
       input.disposal_recovery ?? null,
       input.disposal_note ?? null,
+      input.service_start_date ?? null,
     ]
   );
   return result.lastInsertRowId;
@@ -392,8 +213,8 @@ export async function createBatch(input: {
   pao_months?: number | null;
   status?: ItemStatus;
   unit_label?: string | null;
-}) {
-  const database = await getDb();
+}, databaseOverride?: SQLite.SQLiteDatabase) {
+  const database = databaseOverride ?? await getDb();
   const total = Math.max(1, Math.floor(input.quantity_total));
   const remaining = Math.min(total, Math.max(0, Math.floor(input.quantity_remaining ?? total)));
   const result = await database.runAsync(
@@ -449,13 +270,18 @@ export async function ensureConsumableStockBatchIfNeeded(
   });
 }
 
-export async function getItemById(itemId: number) {
-  const database = await getDb();
+export async function getItemById(itemId: number, databaseOverride?: SQLite.SQLiteDatabase) {
+  const database = databaseOverride ?? await getDb();
   return database.getFirstAsync<Item>("SELECT * FROM ITEMS WHERE id = ?", [itemId]);
 }
 
-export async function updateItemStatus(itemId: number, status: ItemStatus, openedDate?: string | null) {
-  const database = await getDb();
+export async function updateItemStatus(
+  itemId: number,
+  status: ItemStatus,
+  openedDate?: string | null,
+  databaseOverride?: SQLite.SQLiteDatabase
+) {
+  const database = databaseOverride ?? await getDb();
   await database.runAsync("UPDATE ITEMS SET status = ?, opened_date = COALESCE(?, opened_date) WHERE id = ?", [
     status,
     openedDate ?? null,
@@ -463,16 +289,13 @@ export async function updateItemStatus(itemId: number, status: ItemStatus, opene
   ]);
 }
 
-export async function openFirstStockBatch(itemId: number) {
-  const database = await getDb();
-  await database.execAsync("BEGIN TRANSACTION;");
-  try {
+export async function openFirstStockBatch(itemId: number, databaseOverride?: SQLite.SQLiteDatabase) {
+  const operation = async (database: SQLite.SQLiteDatabase) => {
     const existingUsing = await database.getFirstAsync<Batch>(
       "SELECT * FROM BATCHES WHERE item_id = ? AND status = 'using' AND quantity_remaining > 0 ORDER BY date(buy_date) ASC, id ASC LIMIT 1",
       [itemId]
     );
     if (existingUsing) {
-      await database.execAsync("COMMIT;");
       return existingUsing.id;
     }
     const next = await database.getFirstAsync<Batch>(
@@ -480,7 +303,6 @@ export async function openFirstStockBatch(itemId: number) {
       [itemId]
     );
     if (!next) {
-      await database.execAsync("COMMIT;");
       return null;
     }
     await database.runAsync(
@@ -488,12 +310,9 @@ export async function openFirstStockBatch(itemId: number) {
       [new Date().toISOString(), next.id]
     );
     await syncConsumableSnapshot(itemId, database);
-    await database.execAsync("COMMIT;");
     return next.id;
-  } catch (e) {
-    await database.execAsync("ROLLBACK;");
-    throw e;
-  }
+  };
+  return databaseOverride ? operation(databaseOverride) : withExclusiveTransaction(operation);
 }
 
 export async function incrementItemUsage(itemId: number) {
@@ -502,25 +321,28 @@ export async function incrementItemUsage(itemId: number) {
 }
 
 /** 调整使用计数（可为负）；结果不会低于 0。用于服务等撤销次数。 */
-export async function adjustItemUsageCount(itemId: number, delta: number) {
-  const database = await getDb();
+export async function adjustItemUsageCount(
+  itemId: number,
+  delta: number,
+  databaseOverride?: SQLite.SQLiteDatabase
+) {
+  const database = databaseOverride ?? await getDb();
   await database.runAsync(
     `UPDATE ITEMS SET usage_count = MAX(0, COALESCE(usage_count, 0) + ?) WHERE id = ?`,
     [delta, itemId]
   );
 }
 
-export async function moveItem(itemId: number, containerId: number | null) {
-  const database = await getDb();
-  await database.execAsync("BEGIN TRANSACTION;");
-  try {
+export async function moveItem(
+  itemId: number,
+  containerId: number | null,
+  databaseOverride?: SQLite.SQLiteDatabase
+) {
+  const operation = async (database: SQLite.SQLiteDatabase) => {
     await database.runAsync("UPDATE ITEMS SET container_id = ? WHERE id = ?", [containerId, itemId]);
     await database.runAsync("UPDATE BATCHES SET container_id = ? WHERE item_id = ?", [containerId, itemId]);
-    await database.execAsync("COMMIT;");
-  } catch (e) {
-    await database.execAsync("ROLLBACK;");
-    throw e;
-  }
+  };
+  return databaseOverride ? operation(databaseOverride) : withExclusiveTransaction(operation);
 }
 
 export async function updateItemExpectedCpu(itemId: number, expectedCpu: number | null) {
@@ -550,6 +372,7 @@ export async function updateItem(itemId: number, input: {
   misc_tags?: string | null;
   disposal_recovery?: number | null;
   disposal_note?: string | null;
+  service_start_date?: string | null;
 }) {
   const database = await getDb();
   await database.runAsync(
@@ -557,7 +380,7 @@ export async function updateItem(itemId: number, input: {
      SET name = ?, original_price = ?, buy_date = ?, is_durable = ?, item_type = ?, status = ?,
          image_path = ?, icon_emoji = ?, barcode = ?, manual_rank = ?, category_id = ?, container_id = ?, pao_months = ?, residual_estimate = ?,
          quantity_total = ?, quantity_remaining = ?, unit_label = ?,
-         is_misc_bundle = ?, misc_tags = ?, disposal_recovery = ?, disposal_note = ?
+         is_misc_bundle = ?, misc_tags = ?, disposal_recovery = ?, disposal_note = ?, service_start_date = ?
      WHERE id = ?`,
     [
       input.name,
@@ -581,13 +404,19 @@ export async function updateItem(itemId: number, input: {
       input.misc_tags ?? null,
       input.disposal_recovery ?? null,
       input.disposal_note ?? null,
+      input.service_start_date ?? null,
       itemId,
     ]
   );
 }
 
-export async function updateItemDisposalClosure(itemId: number, disposal_recovery: number | null, disposal_note: string | null) {
-  const database = await getDb();
+export async function updateItemDisposalClosure(
+  itemId: number,
+  disposal_recovery: number | null,
+  disposal_note: string | null,
+  databaseOverride?: SQLite.SQLiteDatabase
+) {
+  const database = databaseOverride ?? await getDb();
   await database.runAsync("UPDATE ITEMS SET disposal_recovery = ?, disposal_note = ? WHERE id = ?", [
     disposal_recovery,
     disposal_note,
@@ -635,15 +464,16 @@ export async function clearAllManualRanks() {
   await database.runAsync("UPDATE ITEMS SET manual_rank = NULL");
 }
 
-export async function consumeConsumableOnce(itemId: number, amount = 1) {
-  const database = await getDb();
-  await database.execAsync("BEGIN TRANSACTION;");
-  try {
+export async function consumeConsumableOnce(
+  itemId: number,
+  amount = 1,
+  databaseOverride?: SQLite.SQLiteDatabase
+) {
+  const operation = async (database: SQLite.SQLiteDatabase) => {
     const item = await database.getFirstAsync<Item>("SELECT * FROM ITEMS WHERE id = ?", [itemId]);
     if (!item) throw new Error("Item not found");
     if (item.is_durable) {
       await database.runAsync("UPDATE ITEMS SET usage_count = usage_count + 1 WHERE id = ?", [itemId]);
-      await database.execAsync("COMMIT;");
       return { exhausted: false };
     }
 
@@ -659,7 +489,6 @@ export async function consumeConsumableOnce(itemId: number, amount = 1) {
       ));
 
     if (!activeBatch) {
-      await database.execAsync("COMMIT;");
       return { exhausted: true, batchId: null };
     }
 
@@ -679,7 +508,6 @@ export async function consumeConsumableOnce(itemId: number, amount = 1) {
     ]);
     await database.runAsync("UPDATE ITEMS SET usage_count = usage_count + ? WHERE id = ?", [consumeAmount, itemId]);
     await syncConsumableSnapshot(itemId, database);
-    await database.execAsync("COMMIT;");
     return {
       exhausted: nextRemaining <= 0,
       batchId: activeBatch.id,
@@ -687,28 +515,24 @@ export async function consumeConsumableOnce(itemId: number, amount = 1) {
       nextRemaining,
       batchTotal: activeBatch.quantity_total,
     };
-  } catch (e) {
-    await database.execAsync("ROLLBACK;");
-    throw e;
-  }
+  };
+  return databaseOverride ? operation(databaseOverride) : withExclusiveTransaction(operation);
 }
 
 export async function replenishItem(
   itemId: number,
   amount: number,
   purchaseCost?: number | null,
-  options?: { buyDate?: string }
+  options?: { buyDate?: string },
+  databaseOverride?: SQLite.SQLiteDatabase
 ) {
-  const database = await getDb();
-  const item = await getItemById(itemId);
-  if (!item || item.is_durable) return null;
-  if (item.status === "disposed") return null;
-  const safeAmount = Math.max(1, Math.floor(amount));
-  const cost = Number(purchaseCost ?? 0);
-  const safeCost = Number.isFinite(cost) && cost > 0 ? cost : 0;
-
-  await database.execAsync("BEGIN TRANSACTION;");
-  try {
+  const operation = async (database: SQLite.SQLiteDatabase) => {
+    const item = await getItemById(itemId, database);
+    if (!item || item.is_durable) return null;
+    if (item.status === "disposed") return null;
+    const safeAmount = Math.max(1, Math.floor(amount));
+    const cost = Number(purchaseCost ?? 0);
+    const safeCost = Number.isFinite(cost) && cost > 0 ? cost : 0;
     const buyDate = options?.buyDate?.trim() || new Date().toISOString().slice(0, 10);
     await database.runAsync(
       `INSERT INTO BATCHES (
@@ -733,16 +557,18 @@ export async function replenishItem(
     }
 
     await syncConsumableSnapshot(itemId, database);
-    await database.execAsync("COMMIT;");
-  } catch (e) {
-    await database.execAsync("ROLLBACK;");
-    throw e;
-  }
-  return true;
+    return true;
+  };
+  return databaseOverride ? operation(databaseOverride) : withExclusiveTransaction(operation);
 }
 
-export async function addEvent(itemId: number, eventType: string, note: string) {
-  const database = await getDb();
+export async function addEvent(
+  itemId: number,
+  eventType: string,
+  note: string,
+  databaseOverride?: SQLite.SQLiteDatabase
+) {
+  const database = databaseOverride ?? await getDb();
   await database.runAsync(
     `INSERT INTO EVENTS (item_id, event_type, note, created_at) VALUES (?, ?, ?, ?)`,
     [itemId, eventType, note, new Date().toISOString()]
@@ -753,6 +579,7 @@ export async function deleteItem(itemId: number) {
   const database = await getDb();
   await database.execAsync("BEGIN TRANSACTION;");
   try {
+    await database.runAsync("DELETE FROM SERVICE_USAGE_RECORDS WHERE item_id = ?", [itemId]);
     await database.runAsync("DELETE FROM EVENTS WHERE item_id = ?", [itemId]);
     await database.runAsync("DELETE FROM BATCHES WHERE item_id = ?", [itemId]);
     await database.runAsync("DELETE FROM ITEMS WHERE id = ?", [itemId]);
@@ -765,12 +592,15 @@ export async function deleteItem(itemId: number) {
 
 export async function clearAllData() {
   const database = await getDb();
-  await database.execAsync(`
-    DELETE FROM EVENTS;
-    DELETE FROM BATCHES;
-    DELETE FROM ITEMS;
-    DELETE FROM CONTAINERS;
-  `);
+  await database.withExclusiveTransactionAsync(async (txn) => {
+    await txn.execAsync(`
+      DELETE FROM SERVICE_USAGE_RECORDS;
+      DELETE FROM EVENTS;
+      DELETE FROM BATCHES;
+      DELETE FROM ITEMS;
+      DELETE FROM CONTAINERS;
+    `);
+  });
 }
 
 export async function seedBaseData() {
@@ -808,47 +638,78 @@ export async function getAllCorrectionRules() {
   );
 }
 
-export async function exportSnapshot() {
+export async function exportSnapshot(): Promise<BackupSnapshot> {
   const database = await getDb();
-  const [items, containers, events, batches] = await Promise.all([
+  const [
+    items,
+    containers,
+    events,
+    batches,
+    categories,
+    serviceUsageRecords,
+    correctionRules,
+    appKv,
+    user,
+    expiryWindowDays,
+    lowStockThreshold,
+    dustDays,
+  ] = await Promise.all([
     getItems(),
     getContainers(),
     getEvents(),
     database.getAllAsync<Batch>("SELECT * FROM BATCHES ORDER BY id ASC"),
+    getCategories(),
+    database.getAllAsync<ServiceUsageRecord>(
+      "SELECT id, item_id, usage_date, note, created_at FROM SERVICE_USAGE_RECORDS ORDER BY id ASC"
+    ),
+    getAllCorrectionRules(),
+    database.getAllAsync<{ key: string; value: string }>("SELECT key, value FROM APP_KV ORDER BY key ASC"),
+    getUser(),
+    getExpiryWindowDays(),
+    getLowStockThreshold(),
+    getDustDays(),
   ]);
-  return { items, containers, events, batches };
+  const exportedAt = new Date().toISOString();
+  return {
+    version: BACKUP_SCHEMA_VERSION,
+    exportedAt,
+    backupId: `device-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+    scope: "single-device",
+    items,
+    containers,
+    events,
+    batches,
+    categories,
+    serviceUsageRecords,
+    correctionRules,
+    appKv,
+    user,
+    expiryWindowDays,
+    lowStockThreshold,
+    dustDays,
+  };
 }
 
-export async function importSnapshot(payload: {
-  items: Item[];
-  containers: Container[];
-  events: EventLog[];
-  batches?: Batch[];
-  categories?: Category[];
-  expiryWindowDays?: number | null;
-  lowStockThreshold?: number | null;
-  dustDays?: number | null;
-  correctionRules?: Array<{
-    rule_type: string;
-    source_text: string;
-    target_text: string;
-    updated_at: string;
-  }>;
-}) {
-  const database = await getDb();
+export async function importSnapshot(payload: unknown) {
   await initDatabase();
-  await clearAllData();
+  const snapshot = normalizeBackupSnapshot(payload);
+  const database = await getDb();
 
-  // Backup 还原：尽量做“全量恢复”，清掉旧的类目/纠错/配置。
-  await database.execAsync(`
-    DELETE FROM CATEGORIES;
-    DELETE FROM CORRECTION_RULES;
-    DELETE FROM APP_KV;
-  `);
+  await database.withExclusiveTransactionAsync(async (txn) => {
+    await txn.execAsync(`
+      DELETE FROM SERVICE_USAGE_RECORDS;
+      DELETE FROM EVENTS;
+      DELETE FROM BATCHES;
+      DELETE FROM ITEMS;
+      DELETE FROM CONTAINERS;
+      DELETE FROM CATEGORIES;
+      DELETE FROM CORRECTION_RULES;
+      DELETE FROM APP_KV;
+    `);
 
   // Restore containers (keep given ids for stable timeline)
-  for (const c of payload.containers) {
-    await database.runAsync(
+  for (const c of snapshot.containers) {
+    await txn.runAsync(
       `INSERT INTO CONTAINERS (id, user_id, parent_id, name, capacity_total, type)
        VALUES (?, 1, ?, ?, ?, ?)`,
       [c.id, c.parent_id ?? null, c.name, c.capacity_total ?? 0, c.type]
@@ -856,8 +717,8 @@ export async function importSnapshot(payload: {
   }
 
   // Restore categories (if provided)
-  for (const c of payload.categories ?? []) {
-    await database.runAsync(`INSERT INTO CATEGORIES (id, name, icon_name) VALUES (?, ?, ?)`, [
+  for (const c of snapshot.categories) {
+    await txn.runAsync(`INSERT INTO CATEGORIES (id, name, icon_name) VALUES (?, ?, ?)`, [
       c.id,
       c.name,
       c.icon_name ?? null,
@@ -865,13 +726,14 @@ export async function importSnapshot(payload: {
   }
 
   // Restore items
-  for (const it of payload.items) {
-    await database.runAsync(
+  for (const it of snapshot.items) {
+    await txn.runAsync(
       `INSERT INTO ITEMS (
         id, user_id, category_id, container_id, name, image_path, icon_emoji, barcode, manual_rank, original_price, buy_date,
         usage_count, expected_cpu, is_durable, item_type, pao_months, opened_date, status, residual_estimate,
-        quantity_total, quantity_remaining, unit_label, is_misc_bundle, misc_tags, disposal_recovery, disposal_note
-      ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)` ,
+        quantity_total, quantity_remaining, unit_label, is_misc_bundle, misc_tags, disposal_recovery, disposal_note,
+        service_start_date
+      ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)` ,
       [
         it.id,
         it.category_id ?? null,
@@ -898,12 +760,13 @@ export async function importSnapshot(payload: {
         it.misc_tags ?? null,
         it.disposal_recovery ?? null,
         it.disposal_note ?? null,
+        it.service_start_date ?? null,
       ]
     );
   }
 
-  for (const b of payload.batches ?? []) {
-    await database.runAsync(
+  for (const b of snapshot.batches) {
+    await txn.runAsync(
       `INSERT INTO BATCHES (
         id, item_id, container_id, quantity_total, quantity_remaining, buy_date, opened_date, pao_months, status, unit_label, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -923,12 +786,12 @@ export async function importSnapshot(payload: {
     );
   }
 
-  if (!payload.batches?.length) {
-    const consumables = await database.getAllAsync<Item>("SELECT * FROM ITEMS WHERE is_durable = 0");
+  if (!snapshot.batches.length) {
+    const consumables = await txn.getAllAsync<Item>("SELECT * FROM ITEMS WHERE is_durable = 0");
     for (const it of consumables) {
       const total = Math.max(1, it.quantity_total ?? 1);
       const remaining = Math.max(0, it.quantity_remaining ?? total);
-      await database.runAsync(
+      await txn.runAsync(
         `INSERT INTO BATCHES (
           item_id, container_id, quantity_total, quantity_remaining, buy_date, opened_date, pao_months, status, unit_label, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -949,31 +812,44 @@ export async function importSnapshot(payload: {
   }
 
   // Restore events
-  for (const ev of payload.events) {
-    await database.runAsync(
+  for (const ev of snapshot.events) {
+    await txn.runAsync(
       `INSERT INTO EVENTS (id, item_id, event_type, note, created_at)
        VALUES (?, ?, ?, ?, ?)`,
       [ev.id, ev.item_id, ev.event_type, ev.note ?? null, ev.created_at]
     );
   }
 
-  // Restore expiry window (optional)
-  if (typeof payload.expiryWindowDays === "number" && Number.isFinite(payload.expiryWindowDays)) {
-    await setExpiryWindowDays(payload.expiryWindowDays);
+  for (const record of snapshot.serviceUsageRecords) {
+    await txn.runAsync(
+      `INSERT INTO SERVICE_USAGE_RECORDS (id, item_id, usage_date, note, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [record.id, record.item_id, record.usage_date, record.note ?? null, record.created_at]
+    );
   }
 
-  if (typeof payload.lowStockThreshold === "number" && Number.isFinite(payload.lowStockThreshold)) {
-    await setLowStockThreshold(payload.lowStockThreshold);
+  for (const row of snapshot.appKv) {
+    await txn.runAsync("INSERT INTO APP_KV (key, value) VALUES (?, ?)", [row.key, row.value]);
   }
 
-  if (typeof payload.dustDays === "number" && Number.isFinite(payload.dustDays)) {
-    await setDustDays(payload.dustDays);
+  const legacySettings: Array<[string, number | null | undefined]> = [
+    [EXPIRY_WINDOW_DAYS_KEY, snapshot.expiryWindowDays],
+    [LOW_STOCK_THRESHOLD_KEY, snapshot.lowStockThreshold],
+    [DUST_DAYS_KEY, snapshot.dustDays],
+  ];
+  for (const [key, value] of legacySettings) {
+    if (typeof value !== "number" || !Number.isFinite(value)) continue;
+    await txn.runAsync(
+      `INSERT INTO APP_KV (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [key, String(value)]
+    );
   }
 
   // Restore correction rules (optional)
-  if (payload.correctionRules?.length) {
-    for (const r of payload.correctionRules) {
-      await database.runAsync(
+  if (snapshot.correctionRules.length) {
+    for (const r of snapshot.correctionRules) {
+      await txn.runAsync(
         `INSERT INTO CORRECTION_RULES (rule_type, source_text, target_text, updated_at)
          VALUES (?, ?, ?, ?)
          ON CONFLICT(rule_type, source_text)
@@ -983,14 +859,30 @@ export async function importSnapshot(payload: {
     }
   }
 
+  if (snapshot.user) {
+    await txn.runAsync("UPDATE USERS SET username = ?, avatar_path = ? WHERE id = 1", [
+      snapshot.user.username?.trim() || "主理人",
+      snapshot.user.avatar_path ?? null,
+    ]);
+  }
+
   // Re-seed base data if categories/containers are missing (safety)
   const [containerCount, categoryCount] = await Promise.all([
-    database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM CONTAINERS"),
-    database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM CATEGORIES"),
+    txn.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM CONTAINERS"),
+    txn.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM CATEGORIES"),
   ]);
-  if (!containerCount?.count || !categoryCount?.count) {
-    await seedBaseData();
+  if (!containerCount?.count) {
+    await txn.runAsync(
+      `INSERT OR IGNORE INTO CONTAINERS (id, user_id, parent_id, name, capacity_total, type)
+       VALUES (1, 1, NULL, '主卧', 100, 'room')`
+    );
   }
+  if (!categoryCount?.count) {
+    for (const name of ["耳机", "相机", "手机", "电脑", "平板", "护肤", "清洁", "个护"]) {
+      await txn.runAsync("INSERT INTO CATEGORIES (name, icon_name) VALUES (?, NULL)", [name]);
+    }
+  }
+  });
 }
 
 async function syncConsumableSnapshot(itemId: number, database: SQLite.SQLiteDatabase) {
@@ -1201,4 +1093,62 @@ export async function mergeAchievementsUnlocked(eligibleIds: string[]): Promise<
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
     [ACHIEVEMENTS_UNLOCKED_KEY, JSON.stringify(merged)]
   );
+}
+
+// Service usage records functions
+export async function getServiceUsageRecords(
+  itemId: number,
+  databaseOverride?: SQLite.SQLiteDatabase
+): Promise<ServiceUsageRecord[]> {
+  const database = databaseOverride ?? await getDb();
+  const rows = await database.getAllAsync<{
+    id: number;
+    item_id: number;
+    usage_date: string;
+    note: string | null;
+    created_at: string;
+  }>("SELECT id, item_id, usage_date, note, created_at FROM SERVICE_USAGE_RECORDS WHERE item_id = ? ORDER BY usage_date DESC", [itemId]);
+  return rows.map(row => ({
+    id: row.id,
+    item_id: row.item_id,
+    usage_date: row.usage_date,
+    note: row.note,
+    created_at: row.created_at,
+  }));
+}
+
+export async function addServiceUsageRecord(
+  itemId: number,
+  usageDate: string,
+  note: string | null,
+  databaseOverride?: SQLite.SQLiteDatabase
+): Promise<void> {
+  const database = databaseOverride ?? await getDb();
+  const now = new Date().toISOString();
+  await database.runAsync(
+    "INSERT INTO SERVICE_USAGE_RECORDS (item_id, usage_date, note, created_at) VALUES (?, ?, ?, ?)",
+    [itemId, usageDate, note, now]
+  );
+}
+
+export async function deleteServiceUsageRecord(
+  recordId: number,
+  databaseOverride?: SQLite.SQLiteDatabase
+): Promise<void> {
+  const database = databaseOverride ?? await getDb();
+  await database.runAsync("DELETE FROM SERVICE_USAGE_RECORDS WHERE id = ?", [recordId]);
+}
+
+export async function updateServiceUsageRecord(recordId: number, usageDate: string, note: string | null): Promise<void> {
+  const database = await getDb();
+  await database.runAsync(
+    "UPDATE SERVICE_USAGE_RECORDS SET usage_date = ?, note = ? WHERE id = ?",
+    [usageDate, note, recordId]
+  );
+}
+
+export async function getLastInsertedItemId(): Promise<number | null> {
+  const database = await getDb();
+  const row = await database.getFirstAsync<{ id: number }>("SELECT last_insert_rowid() as id");
+  return row?.id ?? null;
 }
