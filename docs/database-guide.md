@@ -18,6 +18,8 @@ TinyStash stores its primary application state in a local SQLite database throug
   Tracks quantity-based inventory batches, especially for consumables.
 - `EVENTS`
   Lifecycle event log for item actions and timeline generation.
+- `SERVICE_USAGE_RECORDS`
+  Stores dated usage entries for service-type items.
 - `CORRECTION_RULES`
   Local correction rules used by AI-related parsing and cleanup flows.
 - `APP_KV`
@@ -56,6 +58,12 @@ The migration pattern is:
 
 This is a pragmatic approach for a local-first mobile app, but it increases the importance of careful regression testing when schema changes are introduced.
 
+## Backup And Restore
+
+The current backup contract is version 4 and is defined in `src/domain/backupSnapshot.ts`. It includes service usage records, service start dates, categories, correction rules, the full `APP_KV` collection, and the local user profile in addition to items, containers, events, and batches.
+
+All JSON, ZIP, and cloud restores are validated before deletion starts. The full database replacement runs inside `withExclusiveTransactionAsync`, so a failed restore rolls back instead of leaving a partial database.
+
 ## Event And Batch Relationship
 
 The app keeps both event history and current inventory state.
@@ -74,4 +82,3 @@ As the repository matures, the database documentation should expand into:
 - migration notes by version
 - sync-specific remote ID semantics
 - conflict-resolution behavior for local and cloud state
-

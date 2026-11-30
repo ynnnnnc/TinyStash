@@ -34,7 +34,7 @@ This structure keeps high-frequency browsing separate from modal or task-oriente
 
 ## Data Model
 
-The local database lives in `src/db/database.ts`.
+The local database facade remains in `src/db/database.ts`, while connection ownership and migrations have moved to `src/data/local/`.
 
 Key tables include:
 
@@ -47,7 +47,9 @@ Key tables include:
 - `CORRECTION_RULES`
 - `APP_KV`
 
-The app uses lightweight in-place migrations. New columns are added conditionally by checking `PRAGMA table_info(...)`, which keeps older local installs upgradable without a remote migration service.
+The app now uses ordered, repeatable migrations backed by SQLite `PRAGMA user_version`. Each pending migration runs in an exclusive transaction. Column checks remain inside migrations only for compatibility with older installs.
+
+Core lifecycle services use a shared exclusive transaction for the item/batch mutation and its event record. This prevents a successful inventory change from being committed without the corresponding timeline entry.
 
 ## State And Mutations
 
@@ -83,13 +85,13 @@ The service layer is where behavior should continue to move as the project grows
 
 ## Testing
 
-Current automated tests focus on utility behavior and core calculations under `src/__tests__`.
+Automated tests cover utility behavior, core calculations, backup snapshot validation, migration planning, and inventory selectors under `src/__tests__`.
 
 That keeps the test suite lightweight, but there is still room to expand coverage into:
 
-- lifecycle event logic
-- migration safety
-- sync conflict handling
+- lifecycle rollback with a native SQLite test fixture
+- complete old-database migration fixtures
+- live Supabase RLS isolation
 - reminder scheduling logic
 
 ## Design Principles
@@ -101,4 +103,3 @@ The repository currently reflects a few stable architectural principles:
 - user-supplied credentials for external services
 - narrow service modules instead of very large screen-owned logic
 - practical migrations for a solo-maintained product in active iteration
-

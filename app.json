@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "tingstash-app",
-    "slug": "tingstash-app",
+    "name": "TingStash",
+    "slug": "tingstash",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/app-icon-adaptive-inset.png",
@@ -15,7 +15,8 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.yyynn.tingstash",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSCameraUsageDescription": "允许 TingStash 使用相机扫描商品条码，以便快速查找或录入物品。"
       }
     },
     "android": {
@@ -32,6 +33,12 @@
       "bundler": "metro"
     },
     "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "允许 TingStash 使用相机扫描商品条码。"
+        }
+      ],
       "expo-sqlite",
       "expo-secure-store",
       "@react-native-community/datetimepicker"

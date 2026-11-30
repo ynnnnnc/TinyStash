@@ -1,55 +1,46 @@
-# Cloud Sync Notes
+# Single-device Cloud Backup
 
 ## Current Position
 
-TinyStash is local-first. Cloud capabilities are optional and should not be required for core app usage.
+TinyStash remains local-first. Supabase is an optional, user-configured destination for manual database snapshots. It is not an automatic or multi-device synchronization system.
 
-The current repository already includes the foundation for user-configured Supabase integration under `src/services/cloud` and a Supabase SQL artifact under the workspace-level `supabase` directory.
+## User Flow
 
-## Configuration Model
+1. Save a Supabase Project URL and publishable/legacy anonymous key.
+2. Establish an anonymous Auth session.
+3. Explicitly upload the current v4 snapshot.
+4. Later, preview the latest snapshot counts and timestamp.
+5. Confirm a full local restore.
 
-The app does not ship with built-in production cloud credentials.
+Saving configuration never uploads or restores data. Local mutations do not schedule background cloud work.
 
-Instead:
+## Snapshot Boundary
 
-- users provide their own Supabase project URL
-- users provide their own anonymous key
-- credentials are stored locally with `expo-secure-store`
+The v4 snapshot includes items, containers, categories, batches, events, service usage records, correction rules, application key-value settings, and the local user profile. Restore validation runs before any destructive database operation. The database replacement then runs in an exclusive SQLite transaction so failures roll back.
 
-This keeps the repository safer for open-source distribution and avoids committing shared secrets.
+Local image files are not uploaded. A snapshot contains image paths only.
 
-## Intended Responsibilities
+## Supabase Security
 
-The cloud layer is intended to support:
+- The mobile client must never contain a service-role or secret key.
+- `tingstash_snapshots` uses RLS and owner predicates based on `(select auth.uid()) = user_id`.
+- Anonymous Auth sessions use the `authenticated` Postgres role.
+- SQL-created tables receive explicit Data API grants for `authenticated`; private snapshots are not granted to `anon`.
+- The app keeps at most the latest ten snapshots per anonymous user.
 
-- optional backup and restore beyond the local device
-- future multi-device sync
-- barcode-pool and shared lookup capabilities
-- controlled expansion of collaboration-oriented data
+## Identity Limitation
 
-## Safety Boundaries
-
-The sync layer should preserve these boundaries:
-
-- the app must remain usable when offline
-- local data should remain the primary operational state
-- no service-role credentials should be committed to the repository
-- image uploads and personal inventory details should remain opt-in and minimal
+An anonymous identity is tied to the locally persisted session. Clearing app data, signing out, or changing devices may make old snapshots inaccessible. This is why the feature is described as single-device cloud backup rather than account-level backup or cross-device sync.
 
 ## Related Files
 
+- `src/domain/backupSnapshot.ts`
+- `src/services/cloud/autoSync.ts` (legacy filename; now explicit backup operations only)
 - `src/services/cloud/supabaseConfig.ts`
 - `src/services/cloud/supabaseClient.ts`
 - `src/services/cloud/sync.ts`
-- workspace-level `supabase/`
-- workspace-level `云同步与条码众包 V2 方案.md`
+- workspace-level `supabase/tingstash_v2_1.sql`
 
-## Next Documentation Steps
+## Verification Status
 
-The repository would benefit from a later follow-up document covering:
-
-- exact Supabase schema expectations
-- current sync scope versus planned sync scope
-- conflict handling
-- failure modes and recovery behavior
-
+Type checking, unit tests, Expo dependency checks, Web production export, and Android Debug APK build passed on 2026-08-01. A real Supabase project, RLS isolation, and device restore remain manual verification items.

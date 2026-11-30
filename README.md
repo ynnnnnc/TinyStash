@@ -9,7 +9,7 @@ TinyStash is a local-first personal inventory app for keeping track of household
 - Local-first SQLite storage; core features work without an account.
 - Inventory, wish list, spaces, timelines, reminders, and usage insights.
 - Barcode scanning, photo-assisted entry, backup, and restore.
-- Optional user-configured Supabase sync and AI image parsing.
+- Optional user-configured Supabase snapshot backup and AI image parsing.
 - User credentials are stored through the device secure store and are not committed to this repository.
 - Chinese-first interface with an architecture suitable for future localization.
 
@@ -44,7 +44,9 @@ npm run web
 
 ## Optional Services
 
-The app can be used without cloud or AI credentials. Users may enter their own Supabase project URL and anonymous key for sync, and their own Zhipu AI key for image parsing. These values are stored on the device through `expo-secure-store`.
+The app can be used without cloud or AI credentials. Users may enter their own Supabase project URL and publishable or legacy anonymous key for manual snapshot backup, and their own Zhipu AI key for image parsing. Configuration values are stored through platform-specific local storage.
+
+Cloud backup is manually triggered and scoped to the current anonymous session. It does not automatically synchronize edits or merge data across devices, and local image files are not uploaded in the current version.
 
 Never commit production secrets, service-role keys, signing keys, or personal data.
 
