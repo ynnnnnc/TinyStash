@@ -11,9 +11,9 @@ import type { Item } from "../types";
 import { ItemCover } from "../components/ItemCover";
 import { DisposeConfirmModal } from "../components/DisposeConfirmModal";
 import { toEntryManualInitial } from "../utils/entryManualInitial";
-import { itemMatchesQuery } from "../utils/itemSearch";
 import { WarehouseItemSwipe } from "../components/WarehouseItemSwipe";
 import { getItemTypeCode } from "../utils/itemType";
+import { partitionInventory } from "../features/inventory/selectors";
 
 export function WarehouseScreen() {
   const {
@@ -38,19 +38,12 @@ export function WarehouseScreen() {
   const [typeTab, setTypeTab] = useState<"all" | "consumable" | "durable" | "service">("all");
   /** 「物品分类」模式下按类别筛选；number 为 categories.id */
   const [categoryFilterKey, setCategoryFilterKey] = useState<"all" | "uncategorized" | number>("all");
-  const [listFiltersOpen, setListFiltersOpen] = useState(true);
-  /** 物品展示方式：类型分类（三块） / 物品分类（按类别） */
-  const [layoutSectionOpen, setLayoutSectionOpen] = useState(true);
-  /** 类型筛选（全部 / 耐用品 / 易耗品 / 服务清单） */
-  const [typeFilterSectionOpen, setTypeFilterSectionOpen] = useState(true);
-  const [query, setQuery] = useState("");
   const [moveSheetVisible, setMoveSheetVisible] = useState(false);
   const [moveItemId, setMoveItemId] = useState<number | null>(null);
   const [disposeTarget, setDisposeTarget] = useState<Item | null>(null);
   const [newSpaceModal, setNewSpaceModal] = useState(false);
   const [newSpaceNameDraft, setNewSpaceNameDraft] = useState("");
   const insets = useSafeAreaInsets();
-  const normalizedQuery = query.trim().toLowerCase();
 
   useEffect(() => {
     const fs = route.params?.focusSection as typeof section | undefined;
@@ -64,24 +57,13 @@ export function WarehouseScreen() {
     if (listLayout !== "itemCategory") setCategoryFilterKey("all");
   }, [listLayout]);
 
-  const containerNameById = useMemo(() => {
-    const m = new Map<number, string>();
-    containers.forEach((c) => m.set(c.id, c.name));
-    return m;
-  }, [containers]);
-  const filteredItems = normalizedQuery
-    ? items.filter((i) =>
-        itemMatchesQuery(i, normalizedQuery, {
-          containerName: i.container_id != null ? containerNameById.get(i.container_id) : null,
-        })
-      )
-    : items;
-  const stockLikeItems = filteredItems.filter((i) => i.status !== "wish" && i.status !== "disposed");
-  const durableItems = stockLikeItems.filter((i) => getItemTypeCode(i as any) === 1);
-  const consumableItems = stockLikeItems.filter((i) => getItemTypeCode(i as any) === 0);
-  const serviceItems = stockLikeItems.filter((i) => getItemTypeCode(i as any) === 2);
-  const wishItems = filteredItems.filter((i) => i.status === "wish");
-  const disposedItems = filteredItems.filter((i) => i.status === "disposed");
+  const inventory = useMemo(() => partitionInventory(items), [items]);
+  const stockLikeItems = inventory.stockLike;
+  const durableItems = inventory.durables;
+  const consumableItems = inventory.consumables;
+  const serviceItems = inventory.services;
+  const wishItems = inventory.wishes;
+  const disposedItems = inventory.disposed;
   const stockLikeByTypeTab = useMemo(() => {
     if (typeTab === "all") return stockLikeItems;
     if (typeTab === "durable") return durableItems;
@@ -89,15 +71,15 @@ export function WarehouseScreen() {
     return serviceItems;
   }, [typeTab, stockLikeItems, durableItems, consumableItems, serviceItems]);
   const durableInTab = useMemo(
-    () => stockLikeByTypeTab.filter((i) => getItemTypeCode(i as any) === 1),
+    () => stockLikeByTypeTab.filter((i) => getItemTypeCode(i) === 1),
     [stockLikeByTypeTab]
   );
   const consumableInTab = useMemo(
-    () => stockLikeByTypeTab.filter((i) => getItemTypeCode(i as any) === 0),
+    () => stockLikeByTypeTab.filter((i) => getItemTypeCode(i) === 0),
     [stockLikeByTypeTab]
   );
   const serviceInTab = useMemo(
-    () => stockLikeByTypeTab.filter((i) => getItemTypeCode(i as any) === 2),
+    () => stockLikeByTypeTab.filter((i) => getItemTypeCode(i) === 2),
     [stockLikeByTypeTab]
   );
   const itemsFilteredForCategoryLayout = useMemo(() => {
@@ -197,7 +179,10 @@ export function WarehouseScreen() {
       if (name.includes("卧")) return "🛏️";
       if (name.includes("客")) return "🛋️";
       if (name.includes("储")) return "📦";
-      return "🧺";
+      if (name.includes("衣") || name.includes("洗")) return "🧺";
+      if (name.includes("书") || name.includes("办")) return "🗄️";
+      if (name.includes("阳台")) return "🪴";
+      return "📦";
     };
 
     return containers.map((container, idx) => {
@@ -218,17 +203,6 @@ export function WarehouseScreen() {
     });
   }, [containers, stockLikeItems]);
 
-  const visibleSpaceCards = useMemo(() => {
-    if (!normalizedQuery) return spaceCards;
-    return spaceCards.filter((card) => {
-      if (card.name.toLowerCase().includes(normalizedQuery)) return true;
-      return items.some(
-        (it) =>
-          it.container_id === card.id &&
-          itemMatchesQuery(it, normalizedQuery, { containerName: card.name })
-      );
-    });
-  }, [spaceCards, normalizedQuery, items]);
 
   const renderActions = (item: Item) => {
     const type = getItemTypeCode(item as any);
@@ -302,9 +276,6 @@ export function WarehouseScreen() {
     if (isDurable) {
       return (
         <View style={styles.actions}>
-          <Pressable style={[styles.smallBtn, styles.smallBtnBlue]} onPress={() => void markUse(item.id)}>
-            <Text style={[styles.smallBtnText, styles.smallBtnTextBlue]}>记录使用</Text>
-          </Pressable>
           <Pressable style={[styles.smallBtn, styles.smallBtnBlue]} onPress={() => promptMove(item.id)}>
             <Text style={[styles.smallBtnText, styles.smallBtnTextBlue]}>调整位置</Text>
           </Pressable>
@@ -457,8 +428,7 @@ export function WarehouseScreen() {
           </Text>
           {getItemTypeCode(it as any) === 2 && getServiceDailyFloor(it) != null ? (
             <Text style={styles.itemCostFloor} numberOfLines={2}>
-              日均平摊 ¥{getServiceDailyFloor(it)!.toFixed(2)}/天
-              {it.quantity_total != null && it.quantity_total > 0 ? `（${it.quantity_total}天）` : ""}
+              日均 ¥{getServiceDailyFloor(it)!.toFixed(2)}/天
             </Text>
           ) : null}
         </View>
@@ -501,89 +471,33 @@ export function WarehouseScreen() {
           <Text style={[styles.sectionText, section === "disposed" && styles.sectionTextActive]}>处置</Text>
         </Pressable>
       </View>
-      <View style={styles.searchWrap}>
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="搜索：名称 / 条码 / 空间 / 杂物清单"
-          style={styles.searchInput}
-        />
-        {query.trim().length > 0 ? (
-          <Pressable style={styles.searchClearBtn} onPress={() => setQuery("")}>
-            <Text style={styles.searchClearText}>×</Text>
-          </Pressable>
-        ) : null}
-      </View>
       {section === "items" ? (
-        <View style={styles.filterHeader}>
-          <Pressable
-            onPress={() => setListFiltersOpen((v) => !v)}
-            style={({ pressed }) => [styles.filterHeaderInner, pressed && { opacity: 0.85 }]}
-          >
-            <Text style={styles.filterHeaderTitle}>展示方式与类型筛选</Text>
-            <Text style={styles.filterHeaderChevron}>{listFiltersOpen ? "收起 ∧" : "展开 ∨"}</Text>
-          </Pressable>
-        </View>
-      ) : null}
-      {section === "items" && listFiltersOpen ? (
         <View style={styles.switchPanel}>
-          <View style={styles.nestedFilterCard}>
-            <Pressable
-              onPress={() => setLayoutSectionOpen((v) => !v)}
-              style={({ pressed }) => [styles.nestedFilterHeader, pressed && { opacity: 0.88 }]}
-            >
-              <Text style={styles.nestedFilterTitle}>物品分类方式</Text>
-              <Text style={styles.nestedFilterChevron}>{layoutSectionOpen ? "收起 ∧" : "展开 ∨"}</Text>
-            </Pressable>
-            {layoutSectionOpen ? (
-              <View style={[styles.viewSwitchSection, styles.nestedFilterBody]}>
-                <View style={[styles.viewSwitchRow, styles.viewSwitchRowWrap]}>
-                  <Pressable
-                    style={[styles.viewSwitchBtn, styles.viewSwitchBtnGrid, listLayout === "typeBlocks" ? styles.viewSwitchBtnActive : null]}
-                    onPress={() => setListLayout("typeBlocks")}
-                  >
-                    <Text style={[styles.viewSwitchText, listLayout === "typeBlocks" ? styles.viewSwitchTextActive : null]}>
-                      类型分类
-                    </Text>
-                    <Text style={[styles.viewSwitchSub, listLayout === "typeBlocks" ? styles.viewSwitchSubActive : null]}>
-                      耐用品·消耗品·服务清单
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    style={[styles.viewSwitchBtn, styles.viewSwitchBtnGrid, listLayout === "itemCategory" ? styles.viewSwitchBtnActive : null]}
-                    onPress={() => setListLayout("itemCategory")}
-                  >
-                    <Text style={[styles.viewSwitchText, listLayout === "itemCategory" ? styles.viewSwitchTextActive : null]}>
-                      物品分类
-                    </Text>
-                    <Text style={[styles.viewSwitchSub, listLayout === "itemCategory" ? styles.viewSwitchSubActive : null]}>
-                      按类别分组
-                    </Text>
-                  </Pressable>
-                </View>
+              <View style={styles.viewSwitchRow}>
+                <Pressable
+                  style={[styles.viewSwitchBtn, styles.viewSwitchBtnEqual, listLayout === "typeBlocks" ? styles.viewSwitchBtnActive : null]}
+                  onPress={() => setListLayout("typeBlocks")}
+                >
+                  <Text style={[styles.viewSwitchText, listLayout === "typeBlocks" ? styles.viewSwitchTextActive : null]}>
+                    类型分类
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.viewSwitchBtn, styles.viewSwitchBtnEqual, listLayout === "itemCategory" ? styles.viewSwitchBtnActive : null]}
+                  onPress={() => setListLayout("itemCategory")}
+                >
+                  <Text style={[styles.viewSwitchText, listLayout === "itemCategory" ? styles.viewSwitchTextActive : null]}>
+                    物品分类
+                  </Text>
+                </Pressable>
               </View>
-            ) : (
-              <Text style={styles.nestedFilterSummary}>
-                当前：
-                {listLayout === "typeBlocks"
-                  ? "类型分类（耐用品·消耗品·服务清单）"
-                  : "按物品类别分组"}
-              </Text>
-            )}
-          </View>
-
-          <View style={styles.nestedFilterCard}>
-            <Pressable
-              onPress={() => setTypeFilterSectionOpen((v) => !v)}
-              style={({ pressed }) => [styles.nestedFilterHeader, pressed && { opacity: 0.88 }]}
-            >
-              <Text style={styles.nestedFilterTitle}>{listLayout === "itemCategory" ? "类别筛选" : "类型筛选"}</Text>
-              <Text style={styles.nestedFilterChevron}>{typeFilterSectionOpen ? "收起 ∧" : "展开 ∨"}</Text>
-            </Pressable>
-            {typeFilterSectionOpen ? (
-              <View style={[styles.viewSwitchSection, styles.nestedFilterBody]}>
+              <View style={styles.filterChoices}>
                 {listLayout === "itemCategory" ? (
-                  <View style={[styles.viewSwitchRow, styles.viewSwitchRowWrap]}>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.categoryScrollRow}
+                  >
                     <Pressable
                       style={[
                         styles.viewSwitchBtn,
@@ -637,9 +551,9 @@ export function WarehouseScreen() {
                         </Text>
                       </Pressable>
                     ) : null}
-                  </View>
+                  </ScrollView>
                 ) : (
-                  <View style={styles.viewSwitchRow}>
+                  <View style={[styles.viewSwitchRow, styles.typeFilterRow]}>
                     <Pressable
                       style={[styles.viewSwitchBtn, styles.viewSwitchBtnEqual, typeTab === "all" ? styles.viewSwitchBtnActive : null]}
                       onPress={() => setTypeTab("all")}
@@ -672,32 +586,13 @@ export function WarehouseScreen() {
                     </Pressable>
                   </View>
                 )}
-              </View>
-            ) : (
-              <Text style={styles.nestedFilterSummary}>
-                当前：
-                {listLayout === "itemCategory"
-                  ? categoryFilterKey === "all"
-                    ? "全部类别"
-                    : categoryFilterKey === "uncategorized"
-                      ? "仅未分类"
-                      : sortedCategories.find((c) => c.id === categoryFilterKey)?.name ?? "类别"
-                  : typeTab === "all"
-                    ? "全部类型"
-                    : typeTab === "durable"
-                      ? "仅耐用品"
-                      : typeTab === "consumable"
-                        ? "仅易耗品"
-                        : "仅服务清单"}
-              </Text>
-            )}
-          </View>
+        </View>
         </View>
       ) : null}
 
       {section === "containers" ? (
         <View style={styles.spaceGrid}>
-          {visibleSpaceCards.map((card) => (
+          {spaceCards.map((card) => (
             <Pressable
               key={card.id}
               style={[styles.spaceCard, { backgroundColor: card.tone.bg }]}
@@ -739,35 +634,30 @@ export function WarehouseScreen() {
         <View style={{ gap: 12 }}>
           {listLayout === "typeBlocks" ? (
             <>
-              <View style={styles.categoryCard}>
+              {typeTab === "all" || typeTab === "durable" ? <View style={styles.categoryCard}>
                 <View style={styles.categoryHeader}>
                   <Text style={styles.categoryTitle}>耐用品资产</Text>
-                  <Text style={styles.categoryTag}>按天折旧</Text>
                 </View>
                 {durableInTab.length === 0 ? <Text style={styles.emptyInline}>暂无耐用品</Text> : durableInTab.map(renderItemCard)}
-              </View>
+              </View> : null}
 
-              <View style={styles.categoryCard}>
+              {typeTab === "all" || typeTab === "consumable" ? <View style={styles.categoryCard}>
                 <View style={styles.categoryHeader}>
                   <Text style={styles.categoryTitle}>消耗品库存</Text>
-                  <Text style={[styles.categoryTag, { backgroundColor: "#DCFCE7", color: colors.growthGreen }]}>
-                    按次消耗
-                  </Text>
                 </View>
                 {consumableInTab.length === 0 ? <Text style={styles.emptyInline}>暂无消耗品</Text> : consumableInTab.map(renderItemCard)}
-              </View>
+              </View> : null}
 
-              <View style={styles.categoryCard}>
+              {typeTab === "all" || typeTab === "service" ? <View style={styles.categoryCard}>
                 <View style={styles.categoryHeader}>
                   <Text style={styles.categoryTitle}>服务清单</Text>
-                  <Text style={[styles.categoryTag, { backgroundColor: "#DBEAFE", color: "#1D4ED8" }]}>按次记录</Text>
                 </View>
                 {serviceInTab.length === 0 ? (
-                  <Text style={styles.emptyInline}>暂无服务类物品，可在录入时选择「服务模式」</Text>
+                  <Text style={styles.emptyInline}>暂无服务类物品</Text>
                 ) : (
                   serviceInTab.map(renderItemCard)
                 )}
-              </View>
+              </View> : null}
             </>
           ) : itemsGroupedByCategory.length === 0 ? (
             <View style={styles.categoryCard}>
@@ -813,7 +703,6 @@ export function WarehouseScreen() {
                   style={({ pressed }) => [styles.tabPrimaryBtn, pressed && { opacity: 0.9 }]}
                   onPress={() => {
                     setSection("items");
-                    setListFiltersOpen(true);
                   }}
                 >
                   <Text style={styles.tabPrimaryBtnText}>去物品中处置</Text>
@@ -1132,6 +1021,8 @@ const styles = StyleSheet.create({
   viewSwitchRow: { flexDirection: "row", gap: 8 },
   viewSwitchRowWrap: { flexWrap: "wrap" },
   viewSwitchSection: { gap: 6 },
+  filterChoices: { borderTopWidth: 1, borderTopColor: "#E2E8F0", paddingTop: 10 },
+  categoryScrollRow: { flexDirection: "row", gap: 8, paddingRight: 4 },
   viewSwitchBtn: {
     borderWidth: 1,
     borderColor: "#E2E8F0",
@@ -1142,7 +1033,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     gap: 2,
   },
-  viewSwitchBtnEqual: { flex: 1 },
+  viewSwitchBtnEqual: { flex: 1, minWidth: 0 },
   viewSwitchBtnGrid: { minWidth: "31%", flexGrow: 1 },
   viewSwitchBtnActive: { borderColor: colors.primaryBlue, backgroundColor: "#DBEAFE" },
   viewSwitchText: { color: colors.textMuted, fontWeight: "700", fontSize: 13, textAlign: "center" },
@@ -1186,7 +1077,7 @@ const styles = StyleSheet.create({
     borderColor: "#E5E7EB",
     gap: 8,
   },
-  categoryItemName: { color: colors.text, fontWeight: "800", fontSize: 20, lineHeight: 24, flexShrink: 1 },
+  categoryItemName: { color: colors.text, fontWeight: "700", fontSize: 16, lineHeight: 21, flexShrink: 1 },
   categoryItemMeta: { color: "#64748B", fontSize: 13 },
   disposedSummary: {
     color: "#7C2D12",
@@ -1211,6 +1102,7 @@ const styles = StyleSheet.create({
   },
   batchHint: { color: "#64748B", fontSize: 12, fontWeight: "600" },
   categoryChipBtn: { paddingHorizontal: 12, minWidth: 0 },
+  typeFilterRow: { width: "100%" },
   costBlue: { color: colors.primaryBlue },
   costGreen: { color: colors.growthGreen },
   emptyInline: { color: colors.textMuted, paddingVertical: 4 },

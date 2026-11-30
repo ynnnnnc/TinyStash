@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Audio } from "expo-av";
 import { useNavigation } from "@react-navigation/native";
@@ -50,6 +50,17 @@ export function VoiceEntryScreen() {
   const [memoUri, setMemoUri] = useState<string | null>(null);
   const [spokenDraft, setSpokenDraft] = useState("");
   const [nameDraft, setNameDraft] = useState("");
+  const [sound, setSound] = useState<Audio.Sound | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const recordingRef = useRef<Audio.Recording | null>(null);
+  const soundRef = useRef<Audio.Sound | null>(null);
+
+  useEffect(() => () => {
+    const activeRecording = recordingRef.current;
+    const activeSound = soundRef.current;
+    if (activeRecording) void activeRecording.stopAndUnloadAsync().catch(() => undefined);
+    if (activeSound) void activeSound.unloadAsync().catch(() => undefined);
+  }, []);
 
   const startRecord = async () => {
     if (Platform.OS === "web") {
@@ -71,6 +82,7 @@ export function VoiceEntryScreen() {
         playThroughEarpieceAndroid: false,
       });
       const { recording: rec } = await Audio.Recording.createAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+      recordingRef.current = rec;
       setRecording(rec);
     } catch (e: any) {
       Alert.alert("无法录音", e?.message ?? "请重试");
@@ -85,6 +97,7 @@ export function VoiceEntryScreen() {
       setBusy(true);
       await recording.stopAndUnloadAsync();
       const uri = recording.getURI();
+      recordingRef.current = null;
       setRecording(null);
       setMemoUri(uri);
       try {
@@ -100,12 +113,63 @@ export function VoiceEntryScreen() {
       }
       Alert.alert(
         "录音已保存",
-        "当前版本未接入云端语音识别。请根据回忆在下方填写品名，或稍后在手动填单里补全。"
+        "可以点击播放按钮回听录音，然后根据回忆在下方填写品名，或稍后在手动填单里补全。"
       );
     } catch (e: any) {
       Alert.alert("停止失败", e?.message ?? "请重试");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const cancelRecord = async () => {
+    if (!recording) return;
+    try {
+      setBusy(true);
+      await recording.stopAndUnloadAsync();
+    } catch {
+      // 录音可能已被系统中断，仍需清理页面状态。
+    } finally {
+      recordingRef.current = null;
+      setRecording(null);
+      setBusy(false);
+    }
+  };
+
+  const playSound = async () => {
+    if (!memoUri) return;
+    try {
+      setBusy(true);
+      const { sound: newSound } = await Audio.Sound.createAsync(
+        { uri: memoUri },
+        { shouldPlay: true }
+      );
+      soundRef.current = newSound;
+      setSound(newSound);
+      setIsPlaying(true);
+
+      newSound.setOnPlaybackStatusUpdate((status) => {
+        if (status.isLoaded && status.didJustFinish) {
+          setIsPlaying(false);
+          soundRef.current = null;
+          void newSound.unloadAsync().catch(() => undefined);
+          setSound(null);
+        }
+      });
+    } catch (e: any) {
+      Alert.alert("播放失败", e?.message ?? "请重试");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stopSound = async () => {
+    if (sound) {
+      await sound.stopAsync();
+      await sound.unloadAsync();
+      soundRef.current = null;
+      setSound(null);
+      setIsPlaying(false);
     }
   };
 
@@ -156,11 +220,41 @@ export function VoiceEntryScreen() {
             <Text style={styles.primaryText}>{memoUri ? "重新录音" : "开始录音"}</Text>
           </Pressable>
         ) : (
-          <Pressable style={styles.danger} onPress={() => void stopRecord()} disabled={busy}>
-            <Text style={styles.dangerText}>停止并保存</Text>
-          </Pressable>
+          <View style={styles.playbackRow}>
+            <Pressable style={styles.danger} onPress={() => void stopRecord()} disabled={busy}>
+              <Text style={styles.dangerText}>停止并保存</Text>
+            </Pressable>
+            <Pressable style={styles.secondary} onPress={() => void cancelRecord()} disabled={busy}>
+              <Text style={styles.secondaryText}>取消录音</Text>
+            </Pressable>
+          </View>
         )}
-        {memoUri ? <Text style={styles.meta}>已保存一条本地录音{recording ? "（录制中…）" : ""}</Text> : null}
+        {memoUri ? (
+          <>
+            <Text style={styles.meta}>已保存一条本地录音{recording ? "（录制中…）" : ""}</Text>
+            {!recording && (
+              <View style={styles.playbackRow}>
+                {!isPlaying ? (
+                  <Pressable
+                    style={[styles.secondary, busy && styles.disabled]}
+                    onPress={() => void playSound()}
+                    disabled={busy}
+                  >
+                    <Text style={styles.secondaryText}>▶️ 播放录音</Text>
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    style={[styles.secondary, busy && styles.disabled]}
+                    onPress={() => void stopSound()}
+                    disabled={busy}
+                  >
+                    <Text style={styles.secondaryText}>⏹️ 停止播放</Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
+          </>
+        ) : null}
       </View>
 
       <Text style={styles.label}>转写内容（可选）</Text>
@@ -242,6 +336,7 @@ const styles = StyleSheet.create({
   dangerText: { color: "white", fontWeight: "900" },
   disabled: { opacity: 0.55 },
   meta: { color: colors.textMuted, fontSize: 13 },
+  playbackRow: { marginTop: 8 },
   label: { fontWeight: "700", color: colors.text },
   input: {
     borderWidth: 1,

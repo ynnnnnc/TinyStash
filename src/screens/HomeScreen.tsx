@@ -7,7 +7,7 @@ import { colors } from "../theme/colors";
 import { getItemCpu } from "../utils/cpu";
 import { AssetHealthRing } from "../components/AssetHealthRing";
 import { ItemCover } from "../components/ItemCover";
-import { computeAttentionSignals, daysSinceOpen } from "../utils/attentionSignals";
+import { computeAttentionSignals } from "../utils/attentionSignals";
 import { ACHIEVEMENT_DEFS } from "../services/achievements";
 import { getItemTypeCode } from "../utils/itemType";
 
@@ -58,13 +58,12 @@ export function HomeScreen() {
         ? `有 ${n} 件开封消耗品处于临期关注窗口（${expiryWindowDays} 天内），建议尽快使用。`
         : "暂无临期消耗品，保持节奏即可。";
     const extraLow = stats.lowStock.length;
-    const extraDust = stats.dustSuspects.length;
     const extra =
-      extraLow > 0 || extraDust > 0
-        ? ` 另有低库存 ${extraLow} 件、吃灰关注 ${extraDust} 件。`
+      extraLow > 0
+        ? ` 另有低库存 ${extraLow} 件。`
         : "";
     return `当前在库 ${items.length} 件，使用中 ${stats.usingCount} 件。${tail}${extra}`;
-  }, [items.length, stats.expiringCount, stats.usingCount, stats.lowStock.length, stats.dustSuspects.length, expiryWindowDays]);
+  }, [items.length, stats.expiringCount, stats.usingCount, stats.lowStock.length, expiryWindowDays]);
 
   useEffect(() => {
     if (newlyUnlockedAchievementIds.length === 0) return;
@@ -120,7 +119,6 @@ export function HomeScreen() {
           临期关注 {stats.expiringCount} 件 · 折旧目标随使用更稳
         </Text>
         <Text style={styles.aiText}>{aiLine}</Text>
-        <Text style={styles.aiHint}>点击查看洞察 →</Text>
       </Pressable>
 
       <Pressable
@@ -134,7 +132,6 @@ export function HomeScreen() {
           <Text style={styles.stewardTitle}>管家记录</Text>
         </View>
         <Text style={styles.stewardSub}>时间线：入库、使用、处置与备忘</Text>
-        <Text style={styles.stewardHint}>点击查看时间线 →</Text>
       </Pressable>
 
       <View style={styles.twinRow}>
@@ -218,45 +215,12 @@ export function HomeScreen() {
           </>
         )}
 
-        {stats.dustSuspects.length > 0 && (
-          <>
-            <Text
-              style={[
-                styles.sectionTag,
-                (stats.expiring.length > 0 || stats.lowStock.length > 0) && styles.sectionTagSpaced,
-              ]}
-            >
-              吃灰关注
-            </Text>
-            {stats.dustSuspects.map((item) => (
-              <Pressable
-                key={`dust-${item.id}`}
-                style={({ pressed }) => [styles.priorityRow, pressed && styles.pressed]}
-                onPress={() => navigation.navigate("ItemDetail", { itemId: item.id })}
-              >
-                <View style={styles.priorityLeft}>
-                  <View style={styles.priorityLeftRow}>
-                    <ItemCover imagePath={item.image_path} iconEmoji={item.icon_emoji} size={34} />
-                    <View style={styles.priorityTextCol}>
-                      <Text style={styles.itemName}>{item.name}</Text>
-                      <Text style={styles.itemCost}>
-                        开封 {daysSinceOpen(item.opened_date!)} 天 · 尚未记录使用（≥{dustDays} 天）
-                      </Text>
-                    </View>
-                  </View>
-                </View>
-                <Text style={styles.chevron}>›</Text>
-              </Pressable>
-            ))}
-          </>
-        )}
-
         {stats.lowPaybackDurables.length > 0 && (
           <>
             <Text
               style={[
                 styles.sectionTag,
-                (stats.expiring.length > 0 || stats.lowStock.length > 0 || stats.dustSuspects.length > 0) &&
+                (stats.expiring.length > 0 || stats.lowStock.length > 0) &&
                   styles.sectionTagSpaced,
               ]}
             >
@@ -287,9 +251,8 @@ export function HomeScreen() {
 
         {stats.expiring.length === 0 &&
           stats.lowStock.length === 0 &&
-          stats.dustSuspects.length === 0 &&
           stats.lowPaybackDurables.length === 0 && (
-          <Text style={styles.empty}>暂无临期、低库存、吃灰或回本待跟进项</Text>
+          <Text style={styles.empty}>暂无临期、低库存或回本待跟进项</Text>
         )}
       </View>
 

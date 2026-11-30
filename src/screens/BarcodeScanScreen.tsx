@@ -9,6 +9,7 @@ import { useAppData } from "../state/AppDataContext";
 import type { Item } from "../types";
 import { findItemsByBarcodeLookup, normalizeBarcodeInput } from "../utils/barcodeLookup";
 import { lookupBarcodeSuggestion } from "../services/cloud/sync";
+import { getItemTypeCode } from "../utils/itemType";
 
 function normalizeBarcode(v: string) {
   return (v ?? "").trim();
@@ -117,7 +118,7 @@ export function BarcodeScanScreen() {
     return (
       <ScrollView style={styles.scroll} contentContainerStyle={[styles.container, { paddingBottom: 120 }]}>
         <ScreenBackBar />
-        <Text style={styles.title}>扫码唤醒</Text>
+        <Text style={styles.title}>扫码录入</Text>
         <View style={styles.card}>
           <Text style={styles.cardTitle}>需要相机权限</Text>
           <Text style={styles.cardHint}>请允许相机权限以扫描条码。</Text>
@@ -133,7 +134,7 @@ export function BarcodeScanScreen() {
     <View style={styles.root}>
       <View style={styles.top}>
         <ScreenBackBar />
-        <Text style={styles.title}>扫码唤醒</Text>
+        <Text style={styles.title}>扫码录入</Text>
         <Text style={styles.sub}>对准条形码/二维码，自动匹配已有物品</Text>
       </View>
 
@@ -229,7 +230,9 @@ export function BarcodeScanScreen() {
                 >
                   <Text style={[styles.sheetBtnText, styles.sheetBtnTextPrimary]}>补货</Text>
                 </Pressable>
-              ) : (
+              ) : (() => {
+                const target = items.find((i) => i.id === matchedItemId);
+                return target && getItemTypeCode(target) === 2 ? (
                 <Pressable
                   style={[styles.sheetBtn, styles.sheetBtnPrimary]}
                   disabled={busy}
@@ -251,7 +254,8 @@ export function BarcodeScanScreen() {
                 >
                   <Text style={[styles.sheetBtnText, styles.sheetBtnTextPrimary]}>记录使用 +1</Text>
                 </Pressable>
-              )
+                ) : null;
+              })()
             ) : null}
 
             <Pressable
@@ -497,4 +501,3 @@ const styles = StyleSheet.create({
   cloudSugActions: { flexDirection: "row", gap: 10, marginTop: 6 },
   cloudSugGhostText: { color: colors.text, fontWeight: "900" },
 });
-

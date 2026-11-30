@@ -25,16 +25,6 @@ export function WarehouseItemSwipe({ item, children, onMarkOpen, onMarkUse, onPr
   const renderRight = () => {
     if (item.status === "wish" || item.status === "disposed") return null;
 
-    if (type === 1 && item.status === "using") {
-      return (
-        <View style={styles.actionsCol}>
-          <Pressable style={[styles.act, styles.actBlue]} onPress={() => void onMarkUse(item.id)}>
-            <Text style={styles.actText}>+1 使用</Text>
-          </Pressable>
-        </View>
-      );
-    }
-
     if (type === 0 && item.status === "stock") {
       return (
         <View style={styles.actionsCol}>

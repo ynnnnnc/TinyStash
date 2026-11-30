@@ -15,6 +15,7 @@ import { ReplenishSheet } from "../components/ReplenishSheet";
 import { addEvent } from "../db/database";
 import { statusText } from "../state/status";
 import { persistItemImage, deletePersistedItemImage } from "../utils/persistAvatar";
+import { clearEntryDraft, loadEntryDraft, saveEntryDraft } from "../features/entry/draftStorage";
 
 function miscTagsToMultiline(raw: string | null | undefined): string {
   if (!raw?.trim()) return "";
@@ -150,6 +151,27 @@ const EMOJI_CATEGORIES: { key: EmojiCategoryKey; label: string; items: string[] 
   { key: "other", label: "其他物品", items: ["🎁", "🧸"] },
 ];
 
+type ManualEntryDraft = {
+  name: string;
+  price: string;
+  buyDate: string;
+  itemType: 0 | 1 | 2;
+  status: ItemStatus;
+  paoMonths: string;
+  residualEstimate: string;
+  quantityTotal: string;
+  serviceValidDays: string;
+  unitLabel: string;
+  iconEmoji: string | null;
+  barcode: string;
+  selectedCategoryId: number | null;
+  selectedContainerId: number | null;
+  emojiCategory: EmojiCategoryKey;
+  miscBundle: boolean;
+  miscTagsText: string;
+  serviceStartDate: string;
+};
+
 function todayIsoDate() {
   const d = new Date();
   const yyyy = d.getFullYear();
@@ -175,7 +197,9 @@ export function EntryManualScreen() {
 
   const route = useRoute<any>();
   const afterSaveFocus = route.params?.afterSaveFocus as "items" | "containers" | "wish" | "disposed" | undefined;
-  const initial = route.params?.initial ?? {};
+  // `?? {}` directly in render creates a new object every time and retriggers the
+  // draft-loading effect, which repeatedly resets TextInput state while typing.
+  const initial = useMemo(() => route.params?.initial ?? {}, [route.params?.initial]);
   const editItemId: number | undefined = route.params?.itemId;
 
   const goWarehouseAfterSave = () => {
@@ -238,9 +262,16 @@ export function EntryManualScreen() {
   });
   const [unitLabel, setUnitLabel] = useState<string>(initial.unit_label ?? "");
   const [imagePath, setImagePath] = useState<string | null>(initial.image_path ?? null);
-  /** 选图后先进入可缩放预览，点「使用此图」再写入（避免安卓系统裁剪页无保存按钮） */
-  const [imageReviewUri, setImageReviewUri] = useState<string | null>(null);
+  /** 选图后进入自由比例裁剪，避免 iOS 系统裁剪强制输出正方形。 */
+  const [imageReview, setImageReview] = useState<{
+    uri: string;
+    width: number;
+    height: number;
+  } | null>(null);
   const [iconEmoji, setIconEmoji] = useState<string | null>(initial.icon_emoji ?? null);
+  const [mediaMode, setMediaMode] = useState<"image" | "preset" | "custom">(
+    initial.image_path ? "image" : "preset"
+  );
   const [barcode, setBarcode] = useState<string>(initial.barcode ?? "");
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(initial.category_id ?? null);
   const [customCategoryName, setCustomCategoryName] = useState<string>("");
@@ -251,6 +282,7 @@ export function EntryManualScreen() {
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [sheetMode, setSheetMode] = useState<null | "container" | "category">(null);
   const [showCreateSpaceModal, setShowCreateSpaceModal] = useState(false);
+  const [showCreateCategoryModal, setShowCreateCategoryModal] = useState(false);
   const [newSpaceName, setNewSpaceName] = useState("");
   const [saving, setSaving] = useState(false);
   const [emojiCategory, setEmojiCategory] = useState<EmojiCategoryKey>("digital");
@@ -261,6 +293,8 @@ export function EntryManualScreen() {
   const [dupTarget, setDupTarget] = useState<Item | null>(null);
   const [disposalRecoveryDraft, setDisposalRecoveryDraft] = useState("");
   const [disposalNoteDraft, setDisposalNoteDraft] = useState("");
+  const [serviceStartDate, setServiceStartDate] = useState<string>(initial.service_start_date ?? todayIsoDate());
+  const [showServiceDatePicker, setShowServiceDatePicker] = useState(false);
 
   const existingItem = editItemId ? items.find((i) => i.id === editItemId) : undefined;
 
@@ -279,7 +313,85 @@ export function EntryManualScreen() {
     if (getItemTypeCode(existingItem as Item) !== 2) return;
     const d = existingItem.quantity_total;
     if (d != null && Number(d) > 0) setServiceValidDays(String(Math.floor(Number(d))));
+    if (existingItem.service_start_date) {
+      setServiceStartDate(existingItem.service_start_date);
+    }
   }, [existingItem?.id]);
+
+  // Load cached form data on mount (only for new entries without initial data)
+  useEffect(() => {
+    if (editItemId || Object.keys(initial).length > 0) return;
+    void (async () => {
+      const cached = await loadEntryDraft<ManualEntryDraft>();
+      if (cached) {
+        setName(cached.name ?? "");
+        setPrice(cached.price ?? "0");
+        setBuyDate(cached.buyDate ?? todayIsoDate());
+        setItemType(cached.itemType ?? 1);
+        setStatus(cached.status ?? "stock");
+        setPaoMonths(cached.paoMonths ?? "12");
+        setResidualEstimate(cached.residualEstimate ?? "0");
+        setQuantityTotal(cached.quantityTotal ?? "1");
+        setServiceValidDays(cached.serviceValidDays ?? "");
+        setUnitLabel(cached.unitLabel ?? "");
+        setIconEmoji(cached.iconEmoji ?? null);
+        setBarcode(cached.barcode ?? "");
+        setSelectedCategoryId(cached.selectedCategoryId ?? null);
+        setSelectedContainerId(cached.selectedContainerId ?? defaultContainerId);
+        setEmojiCategory(cached.emojiCategory ?? "digital");
+        setMiscBundle(cached.miscBundle ?? false);
+        setMiscTagsText(cached.miscTagsText ?? "");
+        setServiceStartDate(cached.serviceStartDate ?? todayIsoDate());
+      }
+    })();
+  }, [editItemId, initial, defaultContainerId]);
+
+  // Save form data to cache whenever it changes (only for new entries)
+  useEffect(() => {
+    if (editItemId || Object.keys(initial).length > 0) return;
+    const formData = {
+      name,
+      price,
+      buyDate,
+      itemType,
+      status,
+      paoMonths,
+      residualEstimate,
+      quantityTotal,
+      serviceValidDays,
+      unitLabel,
+      iconEmoji,
+      barcode,
+      selectedCategoryId,
+      selectedContainerId,
+      emojiCategory,
+      miscBundle,
+      miscTagsText,
+      serviceStartDate,
+    };
+    void saveEntryDraft(formData).catch(() => undefined);
+  }, [
+    name,
+    price,
+    buyDate,
+    itemType,
+    status,
+    paoMonths,
+    residualEstimate,
+    quantityTotal,
+    serviceValidDays,
+    unitLabel,
+    iconEmoji,
+    barcode,
+    selectedCategoryId,
+    selectedContainerId,
+    emojiCategory,
+    miscBundle,
+    miscTagsText,
+    serviceStartDate,
+    editItemId,
+    initial,
+  ]);
 
   const canSave = useMemo(() => name.trim().length > 0 && Number(price) > 0, [name, price]);
   const qtyNum = Math.floor(Number(quantityTotal));
@@ -412,6 +524,7 @@ export function EntryManualScreen() {
             effectiveType === 0 ? unitLabel.trim() || null : effectiveType === 2 ? unitLabel.trim() || "次" : null,
           is_misc_bundle: miscBundle ? 1 : 0,
           misc_tags: miscTagsJson,
+          service_start_date: effectiveType === 2 ? serviceStartDate : null,
           disposal_recovery:
             status === "disposed"
               ? (() => {
@@ -427,8 +540,10 @@ export function EntryManualScreen() {
           name: name.trim(),
           buy_date: buyDate,
         });
+        await clearEntryDraft();
         resetNewEntryForm();
         goWarehouseAfterSave();
+
       } catch (e: any) {
         Alert.alert("保存失败", e?.message ?? "未知错误");
       } finally {
@@ -482,6 +597,7 @@ export function EntryManualScreen() {
             effectiveType === 0 ? unitLabel.trim() || null : effectiveType === 2 ? unitLabel.trim() || "次" : null,
           is_misc_bundle: miscBundle ? 1 : 0,
           misc_tags: miscTagsJson,
+          service_start_date: effectiveType === 2 ? serviceStartDate : null,
           disposal_recovery:
             status === "disposed"
               ? (() => {
@@ -507,6 +623,8 @@ export function EntryManualScreen() {
         if (wasWish && status !== "wish") {
           await addEvent(editItemId, "心愿达成", `已从心愿清单转为「${statusText[status]}」，纳入库存管理。`);
         }
+
+
         await refresh();
         await learnFromManualFix(aiRaw, {
           name: name.trim(),
@@ -619,8 +737,14 @@ export function EntryManualScreen() {
       quality: 0.9,
     });
     if (result.canceled) return;
-    const uri = result.assets[0]?.uri;
-    if (uri) setImageReviewUri(uri);
+    const asset = result.assets[0];
+    if (asset?.uri) {
+      setImageReview({
+        uri: asset.uri,
+        width: asset.width || 1,
+        height: asset.height || 1,
+      });
+    }
   };
 
   const openContainerPicker = () => {
@@ -649,10 +773,27 @@ export function EntryManualScreen() {
         <Text style={styles.label}>物品名称</Text>
         <TextInput style={styles.input} value={name} onChangeText={setName} placeholder="如：iPad Pro 2024" />
 
-        <Text style={styles.label}>实物图 / 代表图标（二选一）</Text>
+        <Text style={styles.label}>物品图示（三选一）</Text>
+        <View style={styles.mediaModeRow}>
+          {(["image", "preset", "custom"] as const).map((mode) => (
+            <Pressable
+              key={mode}
+              style={[styles.mediaModeBtn, mediaMode === mode && styles.mediaModeBtnActive]}
+              onPress={() => {
+                setMediaMode(mode);
+                if (mode === "image") setIconEmoji(null);
+                if (mode !== "image") setImagePath(null);
+              }}
+            >
+              <Text style={[styles.mediaModeText, mediaMode === mode && styles.mediaModeTextActive]}>
+                {mode === "image" ? "实物图" : mode === "preset" ? "代表图标" : "自定义图标"}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
         {imagePath ? (
           <View style={styles.imageWrap}>
-            <Image source={{ uri: imagePath }} style={styles.itemImage} resizeMode="cover" />
+            <Image source={{ uri: imagePath }} style={styles.itemImage} resizeMode="contain" />
           </View>
         ) : iconEmoji ? (
           <View style={styles.emojiPreviewBox}>
@@ -661,95 +802,94 @@ export function EntryManualScreen() {
         ) : (
           <Text style={styles.imageHint}>可选相册实物图，或下方选一个代表图标（如手机、相机）</Text>
         )}
-        <View style={styles.imageActionRow}>
-          <Pressable style={styles.imageBtn} onPress={() => void pickItemImage()}>
-            <Text style={styles.imageBtnText}>{imagePath ? "更换图片" : "选择图片"}</Text>
-          </Pressable>
-          {imagePath ? (
+        {mediaMode === "image" ? (
+          <View style={styles.imageActionRow}>
+            <Pressable style={styles.imageBtn} onPress={() => void pickItemImage()}>
+              <Text style={styles.imageBtnText}>{imagePath ? "更换图片" : "选择图片"}</Text>
+            </Pressable>
+            {imagePath ? (
             <Pressable style={styles.imageBtnGhost} onPress={async () => {
               await deletePersistedItemImage(imagePath);
               setImagePath(null);
             }}>
               <Text style={styles.imageBtnGhostText}>移除图片</Text>
             </Pressable>
-          ) : iconEmoji ? (
-            <Pressable
-              style={styles.imageBtnGhost}
-              onPress={() => {
-                setIconEmoji(null);
-              }}
-            >
-              <Text style={styles.imageBtnGhostText}>清除图标</Text>
-            </Pressable>
-          ) : null}
-        </View>
-        <Text style={styles.emojiRowLabel}>代表图标</Text>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.emojiCategoryRow}
-        >
-          {EMOJI_CATEGORIES.map((cat) => {
-            const active = emojiCategory === cat.key;
-            return (
-              <Pressable
-                key={cat.key}
-                style={[styles.emojiCatChip, active ? styles.emojiCatChipActive : null]}
-                onPress={() => setEmojiCategory(cat.key)}
-              >
-                <Text style={[styles.emojiCatText, active ? styles.emojiCatTextActive : null]}>
-                  {cat.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-        <View style={styles.emojiGrid}>
-          {EMOJI_CATEGORIES.find((c) => c.key === emojiCategory)?.items.map((emo) => {
-            const active = iconEmoji === emo && !imagePath;
-            return (
-              <Pressable
-                key={`${emojiCategory}-${emo}`}
-                style={[styles.emojiChip, active ? styles.emojiChipActive : null]}
-                onPress={() => {
-                  setIconEmoji(emo);
-                  setImagePath(null);
+            ) : null}
+          </View>
+        ) : mediaMode === "preset" ? (
+          <>
+            <Text style={styles.emojiRowLabel}>代表图标</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.emojiCategoryRow}
+                >
+                  {EMOJI_CATEGORIES.map((cat) => {
+                    const active = emojiCategory === cat.key;
+                    return (
+                      <Pressable
+                        key={cat.key}
+                        style={[styles.emojiCatChip, active ? styles.emojiCatChipActive : null]}
+                        onPress={() => setEmojiCategory(cat.key)}
+                      >
+                        <Text style={[styles.emojiCatText, active ? styles.emojiCatTextActive : null]}>
+                          {cat.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+                <View style={styles.emojiGrid}>
+                  {EMOJI_CATEGORIES.find((c) => c.key === emojiCategory)?.items.map((emo) => {
+                    const active = iconEmoji === emo && !imagePath;
+                    return (
+                      <Pressable
+                        key={`${emojiCategory}-${emo}`}
+                        style={[styles.emojiChip, active ? styles.emojiChipActive : null]}
+                        onPress={() => {
+                          setIconEmoji(emo);
+                          setImagePath(null);
+                        }}
+                      >
+                        <Text style={styles.emojiChipText}>{emo}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+          </>
+        ) : (
+          <>
+            <Text style={styles.emojiMoreHint}>
+              支持输入任意 emoji（如 🍣、🏕️、🪑）。
+            </Text>
+            <View style={styles.customEmojiRow}>
+              <TextInput
+                style={styles.customEmojiInput}
+                value={customEmoji}
+                onChangeText={(text) => {
+                  setCustomEmoji(text);
+                  const trimmed = text.trim();
+                  if (trimmed) {
+                    setIconEmoji(trimmed);
+                    setImagePath(null);
+                  }
                 }}
-              >
-                <Text style={styles.emojiChipText}>{emo}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-        <Text style={styles.emojiMoreHint}>
-          支持自定义输入任意 emoji（如 🍣、🏕️），优先使用你输入的内容。
-        </Text>
-        <View style={styles.customEmojiRow}>
-          <TextInput
-            style={styles.customEmojiInput}
-            value={customEmoji}
-            onChangeText={(text) => {
-              setCustomEmoji(text);
-              const trimmed = text.trim();
-              if (trimmed) {
-                setIconEmoji(trimmed);
-                setImagePath(null);
-              }
-            }}
-            placeholder="自定义 emoji，如：🍣 / 🏕️ / 🪑"
-          />
-          {customEmoji.trim().length > 0 ? (
-            <Pressable
-              style={styles.customEmojiClear}
-              onPress={() => {
-                setCustomEmoji("");
+                placeholder="自定义 emoji，如：🍣 / 🏕️ / 🪑"
+              />
+              {customEmoji.trim().length > 0 ? (
+                <Pressable
+                  style={styles.customEmojiClear}
+                  onPress={() => {
+                    setCustomEmoji("");
                 setIconEmoji(null);
               }}
             >
               <Text style={styles.customEmojiClearText}>清空</Text>
             </Pressable>
           ) : null}
-        </View>
+            </View>
+          </>
+        )}
 
         <Text style={styles.label}>实付价格（¥）</Text>
         <TextInput
@@ -765,8 +905,10 @@ export function EntryManualScreen() {
           style={styles.input}
           value={barcode}
           onChangeText={setBarcode}
-          placeholder="扫码后会自动填入，用于快速唤醒"
+          placeholder="手动输入条码，或通过拍照识别（如商品上的条形码）"
+          keyboardType="number-pad"
         />
+        <Text style={styles.hintMuted}>条码可用于快速识别和检索物品。可手动输入或后续通过编辑添加。</Text>
 
         <Text style={styles.label}>购买日期</Text>
         <Pressable style={styles.pickerBtn} onPress={() => setShowDatePicker(true)}>
@@ -786,15 +928,6 @@ export function EntryManualScreen() {
               : selectedCategory?.name || "无"}
           </Text>
         </Pressable>
-        {useCustomCategory ? (
-          <TextInput
-            style={styles.input}
-            value={customCategoryName}
-            onChangeText={setCustomCategoryName}
-            placeholder="输入自定义类别（如：镜头）"
-          />
-        ) : null}
-
         <Text style={styles.label}>记录方式</Text>
         <View style={styles.segmentRow}>
           <Pressable
@@ -870,6 +1003,7 @@ export function EntryManualScreen() {
               <View style={styles.modePanel}>
                 <Text style={styles.modePanelTitle}>耐用品模式（按天）</Text>
                 <Text style={styles.modePanelHint}>建议填写残值，便于折旧计算更准确。</Text>
+                <Text style={styles.modePanelSubHint}>残值是指物品使用一段时间后预计还能卖出的价格（如二手价）。填写后折旧计算会更贴近实际。</Text>
                 <TextInput
                   style={styles.input}
                   value={residualEstimate}
@@ -880,20 +1014,32 @@ export function EntryManualScreen() {
               </View>
             ) : itemType === 0 ? (
               <View style={styles.modePanel}>
-                <Text style={styles.modePanelTitle}>消耗品模式（按次）</Text>
+                <Text style={styles.modePanelTitle}>消耗品模式（按量）</Text>
                 <Text style={styles.modePanelHint}>价格填写整批总价，支持库存数量与补货管理，开封后按次扣减。</Text>
+                <Text style={styles.modePanelSubHint}>适用于：洗发水、牙膏、纸巾等按瓶/包/支使用的物品</Text>
                 <TextInput
                   style={styles.input}
                   value={quantityTotal}
                   onChangeText={setQuantityTotal}
                   keyboardType="number-pad"
-                  placeholder="入库数量（如 3）"
+                  placeholder="入库数量（如 3 瓶）"
                 />
+                <View style={styles.presetRow}>
+                  {["瓶", "包", "支", "片", "盒", "袋"].map((unit) => (
+                    <Pressable
+                      key={unit}
+                      onPress={() => setUnitLabel(unit)}
+                      style={({ pressed }) => [styles.presetChip, pressed && { opacity: 0.85 }]}
+                    >
+                      <Text style={styles.presetChipText}>{unit}</Text>
+                    </Pressable>
+                  ))}
+                </View>
                 <TextInput
                   style={styles.input}
                   value={unitLabel}
                   onChangeText={setUnitLabel}
-                  placeholder="单位（可选，如：支/片/ml）"
+                  placeholder="单位（如：瓶/包/支）"
                 />
                 <TextInput
                   style={styles.input}
@@ -919,6 +1065,11 @@ export function EntryManualScreen() {
                 <Text style={styles.modePanelHint}>
                   不做库存/批次管理。记录「使用一次」后，单次成本 = 总价 ÷ 累计次数；若填写权益天数，可同时看到「每天最低平摊」（总价÷天数）。
                 </Text>
+                <Text style={styles.label}>服务开始日期</Text>
+                <Pressable style={styles.pickerBtn} onPress={() => setShowServiceDatePicker(true)}>
+                  <Text style={styles.pickerText}>{serviceStartDate}</Text>
+                </Pressable>
+                <Text style={styles.modePanelSubHint}>可补写过去的服务开始日期</Text>
                 <Text style={styles.label}>权益有效总天数（可选）</Text>
                 <TextInput
                   style={styles.input}
@@ -1021,7 +1172,7 @@ export function EntryManualScreen() {
 
         <Pressable
           onPress={onSave}
-          disabled={saving}
+          disabled={!canSave || saving}
           style={({ pressed }) => [
             styles.saveBtn,
             Platform.OS === "web" ? { zIndex: 50, position: "relative" } : null,
@@ -1096,6 +1247,61 @@ export function EntryManualScreen() {
           </Pressable>
         </Modal>
       ) : null}
+      {Platform.OS === "android" && showServiceDatePicker ? (
+        <DateTimePicker
+          value={new Date(`${serviceStartDate}T12:00:00`)}
+          mode="date"
+          display="default"
+          onChange={(ev, date) => {
+            setShowServiceDatePicker(false);
+            if (ev.type === "set" && date) {
+              const yyyy = date.getFullYear();
+              const mm = String(date.getMonth() + 1).padStart(2, "0");
+              const dd = String(date.getDate()).padStart(2, "0");
+              setServiceStartDate(`${yyyy}-${mm}-${dd}`);
+            }
+          }}
+        />
+      ) : null}
+      {Platform.OS !== "android" ? (
+        <Modal visible={showServiceDatePicker} transparent animationType="fade" onRequestClose={() => setShowServiceDatePicker(false)}>
+          <Pressable style={styles.sheetMask} onPress={() => setShowServiceDatePicker(false)}>
+            <Pressable style={styles.sheetCard} onPress={() => {}}>
+              <Text style={styles.sheetTitle}>选择服务开始日期</Text>
+              {Platform.OS === "web" ? (
+                <View style={styles.webDateWrap}>
+                  {/* @ts-ignore */}
+                  <input
+                    style={styles.webDateInput}
+                    type="date"
+                    value={serviceStartDate}
+                    onChange={(e: any) => {
+                      const next = String(e?.target?.value ?? "");
+                      if (next.trim()) setServiceStartDate(next.trim());
+                    }}
+                  />
+                </View>
+              ) : (
+                <DateTimePicker
+                  value={new Date(`${serviceStartDate}T12:00:00`)}
+                  mode="date"
+                  display="spinner"
+                  onChange={(_, date) => {
+                    if (!date) return;
+                    const yyyy = date.getFullYear();
+                    const mm = String(date.getMonth() + 1).padStart(2, "0");
+                    const dd = String(date.getDate()).padStart(2, "0");
+                    setServiceStartDate(`${yyyy}-${mm}-${dd}`);
+                  }}
+                />
+              )}
+              <Pressable style={styles.saveBtn} onPress={() => setShowServiceDatePicker(false)}>
+                <Text style={styles.saveBtnText}>完成</Text>
+              </Pressable>
+            </Pressable>
+          </Pressable>
+        </Modal>
+      ) : null}
       <Modal visible={sheetMode !== null} transparent animationType="fade" onRequestClose={() => setSheetMode(null)}>
         <Pressable style={styles.sheetMask} onPress={() => setSheetMode(null)}>
           <Pressable style={styles.sheetCard} onPress={() => {}}>
@@ -1159,14 +1365,13 @@ export function EntryManualScreen() {
                   </Pressable>
                 ))}
                 <Pressable
-                  style={[styles.sheetItem, useCustomCategory ? styles.sheetItemActive : null]}
+                  style={styles.sheetItem}
                   onPress={() => {
-                    setSelectedCategoryId(null);
-                    setUseCustomCategory(true);
                     setSheetMode(null);
+                    setShowCreateCategoryModal(true);
                   }}
                 >
-                  <Text style={styles.sheetItemText}>自定义</Text>
+                  <Text style={styles.sheetItemText}>新建类别</Text>
                 </Pressable>
                 <Pressable
                   style={styles.sheetItem}
@@ -1185,6 +1390,43 @@ export function EntryManualScreen() {
               </Pressable>
             </>
           )}
+          </Pressable>
+        </Pressable>
+      </Modal>
+      <Modal
+        visible={showCreateCategoryModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowCreateCategoryModal(false)}
+      >
+        <Pressable style={styles.sheetMask} onPress={() => setShowCreateCategoryModal(false)}>
+          <Pressable style={styles.sheetCard} onPress={() => {}}>
+            <Text style={styles.sheetTitle}>新建类别</Text>
+            <Text style={styles.sheetSubtitle}>请输入类别名称</Text>
+            <TextInput
+              style={styles.sheetInput}
+              value={customCategoryName}
+              onChangeText={setCustomCategoryName}
+              placeholder="例如：镜头"
+              autoFocus
+            />
+            <Pressable
+              style={styles.sheetConfirmBtn}
+              onPress={async () => {
+                const name = customCategoryName.trim();
+                if (!name) return;
+                const id = await addCategory(name);
+                setSelectedCategoryId(id);
+                setUseCustomCategory(false);
+                setCustomCategoryName("");
+                setShowCreateCategoryModal(false);
+              }}
+            >
+              <Text style={styles.sheetConfirmText}>创建并选择</Text>
+            </Pressable>
+            <Pressable style={styles.sheetCancelBtn} onPress={() => setShowCreateCategoryModal(false)}>
+              <Text style={styles.sheetCancelText}>取消</Text>
+            </Pressable>
           </Pressable>
         </Pressable>
       </Modal>
@@ -1242,10 +1484,12 @@ export function EntryManualScreen() {
         />
       ) : null}
       <ImageReviewModal
-        visible={!!imageReviewUri}
-        uri={imageReviewUri}
-        title="确认实物图"
-        onCancel={() => setImageReviewUri(null)}
+        visible={!!imageReview}
+        uri={imageReview?.uri ?? null}
+        width={imageReview?.width}
+        height={imageReview?.height}
+        title="裁剪实物图"
+        onCancel={() => setImageReview(null)}
         onConfirm={async (u) => {
           try {
             // 持久化到 documentDirectory，避免临时文件重启后消失
@@ -1259,7 +1503,7 @@ export function EntryManualScreen() {
             setImagePath(u);
             setIconEmoji(null);
           } finally {
-            setImageReviewUri(null);
+            setImageReview(null);
           }
         }}
       />
@@ -1299,7 +1543,7 @@ const styles = StyleSheet.create({
   imageWrap: {
     marginTop: 2,
     width: "100%",
-    aspectRatio: 1.3,
+    aspectRatio: 1,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.border,
@@ -1309,6 +1553,20 @@ const styles = StyleSheet.create({
   itemImage: { width: "100%", height: "100%" },
   imageHint: { color: colors.textMuted, fontSize: 12 },
   imageActionRow: { flexDirection: "row", gap: 10 },
+  mediaModeRow: { flexDirection: "row", gap: 8 },
+  mediaModeBtn: {
+    flex: 1,
+    minWidth: 0,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: "center",
+    backgroundColor: "#F8FAFC",
+  },
+  mediaModeBtnActive: { borderColor: colors.primaryBlue, backgroundColor: "#DBEAFE" },
+  mediaModeText: { color: colors.textMuted, fontSize: 12, fontWeight: "700" },
+  mediaModeTextActive: { color: colors.primaryBlue },
   imageBtn: {
     borderRadius: 12,
     backgroundColor: "#DBEAFE",
@@ -1430,6 +1688,7 @@ const styles = StyleSheet.create({
   },
   modePanelTitle: { color: colors.text, fontWeight: "700" },
   modePanelHint: { color: colors.textMuted, fontSize: 12 },
+  modePanelSubHint: { color: colors.textMuted, fontSize: 11, lineHeight: 16 },
   saveBtn: {
     marginTop: 8,
     backgroundColor: colors.primaryBlue,
@@ -1536,5 +1795,52 @@ const styles = StyleSheet.create({
     backgroundColor: "white",
     paddingHorizontal: 12,
   },
+  usageRecordItem: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: "#F8FAFC",
+    padding: 12,
+    marginBottom: 8,
+    gap: 4,
+  },
+  usageRecordHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  usageRecordDate: {
+    fontWeight: "700",
+    color: colors.text,
+    fontSize: 14,
+  },
+  usageRecordDelete: {
+    color: "#B91C1C",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  usageRecordNote: {
+    color: colors.textMuted,
+    fontSize: 12,
+  },
+  emptyText: {
+    color: colors.textMuted,
+    fontSize: 14,
+    textAlign: "center",
+    paddingVertical: 20,
+  },
+  addUsageSection: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    gap: 8,
+  },
+  secondary: {
+    backgroundColor: "#64748B",
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: "center",
+  },
+  secondaryText: { color: "white", fontWeight: "900" },
 });
-

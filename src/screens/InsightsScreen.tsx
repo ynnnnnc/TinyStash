@@ -19,6 +19,11 @@ function periodStartDay(days: number): string {
   return periodStartIso(days).slice(0, 10);
 }
 
+function itemNames(items: Array<{ name: string }>, limit = 3): string {
+  const names = items.slice(0, limit).map((item) => `「${item.name}」`).join("、");
+  return items.length > limit ? `${names} 等` : names;
+}
+
 type SummaryPeriodKey = "month" | "quarter" | "year";
 
 function periodStartByKey(key: SummaryPeriodKey) {
@@ -64,19 +69,14 @@ export function InsightsScreen() {
     const lines: string[] = [];
     if (attention.expiringCount > 0) {
       lines.push(
-        `有 ${attention.expiringCount} 件开封消耗品在 ${expiryWindowDays} 天内到期或已过期，优先用完可减少浪费。`
+        `${itemNames(attention.expiring.map(({ item }) => item))} 将在 ${expiryWindowDays} 天内到期或已过期，建议优先使用。`
       );
     }
     if (attention.lowStock.length > 0) {
-      lines.push(`低库存 ${attention.lowStock.length} 件（剩余 ≤ ${lowStockThreshold}），适合列入补货清单。`);
-    }
-    if (attention.dustSuspects.length > 0) {
-      lines.push(
-        `吃灰关注 ${attention.dustSuspects.length} 件：开封满 ${dustDays} 天且尚未记录使用，可考虑用起来或整理处置。`
-      );
+      lines.push(`${itemNames(attention.lowStock)} 库存偏低（剩余 ≤ ${lowStockThreshold}），适合列入补货清单。`);
     }
     if (attention.lowPaybackDurables.length > 0) {
-      lines.push("部分耐用品回本进度仍偏低，提高使用频率有助于摊薄日均成本。");
+      lines.push(`${itemNames(attention.lowPaybackDurables.map(({ item }) => item))} 回本进度偏低，可提高使用频率。`);
     }
     if (wishCount > 0) {
       lines.push(`心愿清单 ${wishCount} 件：仍为计划项，不计入库存；购入后记得在仓库「心愿」里转正。`);
@@ -86,10 +86,10 @@ export function InsightsScreen() {
     }
     return lines;
   }, [
-    attention.dustSuspects.length,
+    attention.expiring,
     attention.expiringCount,
-    attention.lowPaybackDurables.length,
-    attention.lowStock.length,
+    attention.lowPaybackDurables,
+    attention.lowStock,
     dustDays,
     expiryWindowDays,
     lowStockThreshold,
@@ -99,7 +99,6 @@ export function InsightsScreen() {
   const hasAction =
     attention.expiring.length > 0 ||
     attention.lowStock.length > 0 ||
-    attention.dustSuspects.length > 0 ||
     attention.lowPaybackDurables.length > 0;
 
   const periodStats = useMemo(() => {
@@ -126,13 +125,7 @@ export function InsightsScreen() {
     if (attention.lowStock.length > 0) {
       cards.push({
         title: "补货节奏建议",
-        body: `低库存 ${attention.lowStock.length} 件，建议本周一次性补齐常用品，减少零散采购。`,
-      });
-    }
-    if (attention.dustSuspects.length > 0) {
-      cards.push({
-        title: "吃灰止损建议",
-        body: `有 ${attention.dustSuspects.length} 件耐用品长期未用，可先尝试连续 7 天打卡；仍不用再考虑处置。`,
+        body: `${itemNames(attention.lowStock)} 建议本周集中补货，减少零散采购。`,
       });
     }
     if (cards.length === 0) {
@@ -142,7 +135,7 @@ export function InsightsScreen() {
       });
     }
     return cards;
-  }, [attention.dustSuspects.length, attention.lowStock.length]);
+  }, [attention.lowStock]);
 
   return (
     <ScrollView
@@ -236,15 +229,6 @@ export function InsightsScreen() {
         </Pressable>
         <Pressable
           style={({ pressed }) => [styles.statChip, pressed && styles.statChipPressed]}
-          onPress={() => navigation.navigate("PriorityFocus", { lens: "dust" })}
-          accessibilityRole="button"
-          accessibilityLabel="吃灰关注"
-        >
-          <Text style={styles.statNum}>{attention.dustSuspects.length}</Text>
-          <Text style={styles.statLabel}>吃灰关注</Text>
-        </Pressable>
-        <Pressable
-          style={({ pressed }) => [styles.statChip, pressed && styles.statChipPressed]}
           onPress={() => navigation.navigate("Tabs", { screen: "Warehouse", params: { focusSection: "wish" } })}
           accessibilityRole="button"
           accessibilityLabel="心愿清单"
@@ -261,7 +245,7 @@ export function InsightsScreen() {
             · {line}
           </Text>
         ))}
-        <Text style={styles.darkTip}>阈值可在「我的」里调整临期窗口、低库存与吃灰天数。</Text>
+        <Text style={styles.darkTip}>阈值可在「我的」里调整临期窗口与低库存。</Text>
       </View>
 
       <View style={styles.card}>
@@ -338,43 +322,13 @@ export function InsightsScreen() {
             </>
           ) : null}
 
-          {attention.dustSuspects.length > 0 ? (
-            <>
-              <Text
-                style={[
-                  styles.sectionTag,
-                  (attention.expiring.length > 0 || attention.lowStock.length > 0) && styles.sectionSpaced,
-                ]}
-              >
-                吃灰关注
-              </Text>
-              {attention.dustSuspects.map((item) => (
-                <Pressable
-                  key={`dust-${item.id}`}
-                  style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-                  onPress={() => navigation.navigate("ItemDetail", { itemId: item.id })}
-                >
-                  <ItemCover imagePath={item.image_path} iconEmoji={item.icon_emoji} size={40} />
-                  <View style={styles.rowText}>
-                    <Text style={styles.rowTitle}>{item.name}</Text>
-                    <Text style={styles.rowSub}>
-                      开封 {item.opened_date ? daysSinceOpen(item.opened_date) : 0} 天 · 未记录使用
-                    </Text>
-                  </View>
-                  <Text style={styles.chevron}>›</Text>
-                </Pressable>
-              ))}
-            </>
-          ) : null}
-
           {attention.lowPaybackDurables.length > 0 ? (
             <>
               <Text
                 style={[
                   styles.sectionTag,
                   (attention.expiring.length > 0 ||
-                    attention.lowStock.length > 0 ||
-                    attention.dustSuspects.length > 0) &&
+                    attention.lowStock.length > 0) &&
                     styles.sectionSpaced,
                 ]}
               >

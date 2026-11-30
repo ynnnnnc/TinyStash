@@ -12,7 +12,8 @@ export type ParsedItemDraft = {
 };
 
 const ZHIPU_VISION_ENDPOINT = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
-const ZHIPU_MODEL = "glm-4v-flash";
+/** 智谱当前文档提供的视觉 Flash 模型。 */
+const ZHIPU_MODEL = "glm-4.6v-flash";
 
 function stringifyModelContent(content: unknown): string {
   if (typeof content === "string") return content;
@@ -107,7 +108,7 @@ export function normalizeStatus(raw: unknown): "stock" | "using" | "wish" | unde
   return undefined;
 }
 
-const DEFAULT_VISION_PROMPT =
+export const DEFAULT_VISION_PROMPT =
   "你是购物小票/订单截图解析助手。请从图片中提取信息，只输出一个 JSON 对象（不要 markdown、不要代码围栏、不要任何解释），字段与约束如下：\n" +
   "- name: string，商品全称\n" +
   "- original_price: number，实付人民币总价（纯数字）；若只有单价×数量请自行相乘估算总价\n" +
@@ -118,59 +119,7 @@ const DEFAULT_VISION_PROMPT =
   "- billing_mode: string，仅 \"consumable\" | \"durable\" | \"service\"：易耗品按量、耐用品按天折旧、服务/会员按次或权益期\n" +
   "若某项无法判断，请省略该字段或填 null。";
 
-export async function parseItemFromImage(input: {
-  imageBase64: string;
-  apiKey: string;
-  prompt?: string;
-}): Promise<ParsedItemDraft> {
-  const prompt = input.prompt ?? DEFAULT_VISION_PROMPT;
-
-  const body = {
-    model: ZHIPU_MODEL,
-    stream: false,
-    messages: [
-      {
-        role: "user",
-        content: [
-          {
-            type: "image_url",
-            image_url: {
-              url: `data:image/jpeg;base64,${input.imageBase64}`,
-            },
-          },
-          { type: "text", text: prompt },
-        ],
-      },
-    ],
-  };
-
-  const res = await fetch(ZHIPU_VISION_ENDPOINT, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${input.apiKey}`,
-    },
-    body: JSON.stringify(body),
-  });
-
-  const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!res.ok) {
-    const msg =
-      (json?.message as string) ??
-      ((json?.error as Record<string, unknown>)?.message as string) ??
-      `AI request failed (${res.status})`;
-    throw new Error(typeof msg === "string" ? msg : "AI request failed");
-  }
-
-  const choice0 = (json?.choices as Record<string, unknown>[] | undefined)?.[0] as
-    | Record<string, unknown>
-    | undefined;
-  const message = choice0?.message as Record<string, unknown> | undefined;
-  const rawContent =
-    message?.content ?? choice0?.text ?? json?.result ?? (json?.data as Record<string, unknown> | undefined)?.content;
-
-  const content = stringifyModelContent(rawContent);
-
+export function parseItemDraftFromText(content: string): ParsedItemDraft {
   if (!content.trim()) throw new Error("AI response missing content");
 
   const parsed = extractJsonObject(content);
@@ -203,4 +152,65 @@ export async function parseItemFromImage(input: {
   }
 
   return draft;
+}
+
+export async function parseItemFromImage(input: {
+  imageBase64?: string;
+  imageBase64List?: string[];
+  apiKey: string;
+  prompt?: string;
+}): Promise<ParsedItemDraft> {
+  const prompt = input.prompt ?? DEFAULT_VISION_PROMPT;
+  const images = (input.imageBase64List?.length ? input.imageBase64List : [input.imageBase64])
+    .filter((value): value is string => typeof value === "string" && value.length > 0)
+    .slice(0, 4);
+  if (images.length === 0) throw new Error("No receipt image provided");
+
+  const body = {
+    model: ZHIPU_MODEL,
+    stream: false,
+    messages: [
+      {
+        role: "user",
+        content: [
+          ...images.map((imageBase64) => ({
+            type: "image_url",
+            image_url: {
+              url: `data:image/jpeg;base64,${imageBase64}`,
+            },
+          })),
+          { type: "text", text: prompt },
+        ],
+      },
+    ],
+  };
+
+  const res = await fetch(ZHIPU_VISION_ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${input.apiKey}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok) {
+    const msg =
+      (json?.message as string) ??
+      ((json?.error as Record<string, unknown>)?.message as string) ??
+      "Unknown AI request error";
+    throw new Error(`AI request failed (${res.status}): ${typeof msg === "string" ? msg : "Unknown error"}`);
+  }
+
+  const choice0 = (json?.choices as Record<string, unknown>[] | undefined)?.[0] as
+    | Record<string, unknown>
+    | undefined;
+  const message = choice0?.message as Record<string, unknown> | undefined;
+  const rawContent =
+    message?.content ?? choice0?.text ?? json?.result ?? (json?.data as Record<string, unknown> | undefined)?.content;
+
+  const content = stringifyModelContent(rawContent);
+
+  return parseItemDraftFromText(content);
 }

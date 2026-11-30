@@ -19,7 +19,6 @@ import { ItemDetailScreen } from "../screens/ItemDetailScreen";
 import { SpaceDetailScreen } from "../screens/SpaceDetailScreen";
 import { PriorityFocusScreen } from "../screens/PriorityFocusScreen";
 import { BarcodeScanScreen } from "../screens/BarcodeScanScreen";
-import { VoiceEntryScreen } from "../screens/VoiceEntryScreen";
 import { AchievementsScreen } from "../screens/AchievementsScreen";
 import { colors } from "../theme/colors";
 
@@ -49,7 +48,6 @@ type RootStackParamList = {
       }
     | undefined;
   EntryAi: undefined;
-  VoiceEntry: undefined;
   Achievements: undefined;
   BarcodeScan: undefined;
   Timeline: undefined;
@@ -157,10 +155,6 @@ function Tabs() {
           setSheetOpen(false);
           navigation.navigate("BarcodeScan");
         }}
-        onVoice={() => {
-          setSheetOpen(false);
-          navigation.navigate("VoiceEntry");
-        }}
       />
     </>
   );
@@ -173,7 +167,6 @@ export function MainNavigator() {
         <Stack.Screen name="Tabs" component={Tabs} />
         <Stack.Screen name="EntryManual" component={EntryManualScreen} />
         <Stack.Screen name="EntryAi" component={EntryAiScreen} />
-        <Stack.Screen name="VoiceEntry" component={VoiceEntryScreen} />
         <Stack.Screen name="Achievements" component={AchievementsScreen} />
         <Stack.Screen name="BarcodeScan" component={BarcodeScanScreen} />
         <Stack.Screen name="Timeline" component={TimelineScreen} />
@@ -218,11 +211,9 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.35,
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 4 },
-    borderWidth: 3,
-    borderColor: "rgba(255,255,255,0.92)",
+    borderWidth: 0,
   },
   fabInner: { width: 24, height: 24, position: "relative" },
   fabPlusH: { position: "absolute", top: "50%", left: 0, right: 0, height: 3, backgroundColor: "white", transform: [{ translateY: -1.5 }] },
   fabPlusV: { position: "absolute", left: "50%", top: 0, bottom: 0, width: 3, backgroundColor: "white", transform: [{ translateX: -1.5 }] },
 });
-

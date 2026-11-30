@@ -8,10 +8,9 @@ interface Props {
   onManual: () => void;
   onAi: () => void;
   onBarcode: () => void;
-  onVoice: () => void;
 }
 
-export function AddActionSheet({ visible, onClose, onManual, onAi, onBarcode, onVoice }: Props) {
+export function AddActionSheet({ visible, onClose, onManual, onAi, onBarcode }: Props) {
   const insets = useSafeAreaInsets();
   return (
     <Modal transparent visible={visible} animationType="fade" onRequestClose={onClose}>
@@ -26,12 +25,9 @@ export function AddActionSheet({ visible, onClose, onManual, onAi, onBarcode, on
               <Text style={styles.secondaryText}>✍️ 手动填单</Text>
             </Pressable>
             <Pressable style={styles.secondaryBtn} onPress={onBarcode}>
-              <Text style={styles.secondaryText}>🏷️ 扫码唤醒</Text>
+              <Text style={styles.secondaryText}>🏷️ 扫码录入</Text>
             </Pressable>
           </View>
-          <Pressable style={styles.voiceBtn} onPress={onVoice}>
-            <Text style={styles.voiceBtnText}>🎙️ 语音记一笔（录音 + 手动转写）</Text>
-          </Pressable>
         </View>
       </Pressable>
     </Modal>

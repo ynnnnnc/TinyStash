@@ -4,7 +4,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { useMemo, useState } from "react";
@@ -12,7 +11,7 @@ import { useNavigation } from "@react-navigation/native";
 import { useAppData } from "../state/AppDataContext";
 import { colors } from "../theme/colors";
 import { ScreenBackBar } from "../components/ScreenBackBar";
-import { itemMatchesQuery } from "../utils/itemSearch";
+import { getItemTypeCode } from "../utils/itemType";
 import {
   TIMELINE_FILTER_KEYS,
   TIMELINE_FILTER_LABELS,
@@ -29,7 +28,6 @@ function isoDate(iso: string) {
 export function TimelineScreen() {
   const navigation = useNavigation<any>();
   const { events, items, containers } = useAppData();
-  const [query, setQuery] = useState("");
   const [filterKey, setFilterKey] = useState<TimelineFilterKey>("all");
   const itemById = useMemo(() => new Map(items.map((it) => [it.id, it] as const)), [items]);
   const itemNameById = useMemo(() => {
@@ -37,49 +35,37 @@ export function TimelineScreen() {
     for (const it of items) map.set(it.id, it.name);
     return map;
   }, [items]);
-  const containerNameById = useMemo(() => {
-    const m = new Map<number, string>();
-    containers.forEach((c) => m.set(c.id, c.name));
-    return m;
-  }, [containers]);
-
   const filteredByType = useMemo(
-    () => events.filter((e) => eventMatchesTimelineFilter(e, filterKey)),
-    [events, filterKey]
+    () =>
+      events.filter((e) => {
+        if (!eventMatchesTimelineFilter(e, filterKey)) return false;
+        const item = itemById.get(e.item_id);
+        // 历史版本曾同时写服务打卡与时间线；服务详情的打卡清单是唯一入口。
+        return !(
+          item &&
+          getItemTypeCode(item) === 2 &&
+          ["记录使用", "补录打卡", "删除打卡", "撤销使用"].includes(e.event_type)
+        );
+      }),
+    [events, filterKey, itemById]
   );
 
-  const filteredEvents = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return filteredByType;
-    return filteredByType.filter((e) => {
-      const item = itemById.get(e.item_id);
-      const containerName =
-        item?.container_id != null ? containerNameById.get(item.container_id) ?? null : null;
-      const itemMatch = item ? itemMatchesQuery(item, q, { containerName }) : false;
-      return (
-        itemMatch ||
-        e.event_type.toLowerCase().includes(q) ||
-        (e.note ?? "").toLowerCase().includes(q)
-      );
-    });
-  }, [containerNameById, filteredByType, itemById, query]);
-
   const grouped = useMemo(() => {
-    const map = new Map<string, typeof filteredEvents>();
-    for (const ev of filteredEvents) {
+    const map = new Map<string, typeof filteredByType>();
+    for (const ev of filteredByType) {
       const key = isoDate(ev.created_at);
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(ev);
     }
     const entries = Array.from(map.entries()).sort((a, b) => (a[0] < b[0] ? 1 : -1));
     return entries.map(([date, list]) => ({ date, list }));
-  }, [filteredEvents]);
+  }, [filteredByType]);
 
   const emptyHint =
     events.length === 0
       ? "暂无事件记录。先在「仓库」用 + 录入一个物品。"
-      : filterKey !== "all" || query.trim()
-        ? "没有符合筛选或搜索的事件，试试「全部」或清空搜索。"
+      : filterKey !== "all"
+        ? "没有符合当前筛选的事件，试试「全部」。"
         : "暂无事件记录。";
 
   return (
@@ -116,15 +102,6 @@ export function TimelineScreen() {
             </Pressable>
           ))}
         </ScrollView>
-        <TextInput
-          style={styles.search}
-          value={query}
-          onChangeText={setQuery}
-          placeholder="搜索：物品/条码/空间/清单/事件/备注"
-        />
-        <Pressable style={styles.clearBtn} onPress={() => setQuery("")}>
-          <Text style={styles.clearText}>清空</Text>
-        </Pressable>
       </View>
 
       <FlatList
@@ -181,16 +158,6 @@ const styles = StyleSheet.create({
   },
   chipText: { fontSize: 13, fontWeight: "700", color: colors.textMuted },
   chipTextActive: { color: colors.primaryBlue },
-  search: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    backgroundColor: "#F8FAFC",
-  },
-  clearBtn: { alignSelf: "flex-end", paddingHorizontal: 10, paddingVertical: 8 },
-  clearText: { color: colors.primaryBlue, fontWeight: "700" },
   scanBtn: {
     paddingHorizontal: 12,
     paddingVertical: 8,

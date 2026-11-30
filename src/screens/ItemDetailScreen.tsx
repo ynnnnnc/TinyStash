@@ -12,9 +12,11 @@ import { toEntryManualInitial } from "../utils/entryManualInitial";
 import { getItemCpu, getPaybackProgress, getServiceDailyFloor } from "../utils/cpu";
 import { parseConsumeAmount } from "../utils/consumption";
 import { useEffect, useMemo, useState } from "react";
-import type { Batch } from "../types";
+import type { Batch, ServiceUsageRecord } from "../types";
 import { getItemTypeCode, itemTypeLabel } from "../utils/itemType";
 import { getBatchStatusText } from "../utils/batchStatus";
+import { getServiceUsageRecords } from "../db/database";
+import { addServiceCheckIn, removeServiceCheckIn } from "../services/events";
 
 function formatDateText(input?: string | null) {
   if (!input) return "未开始使用";
@@ -70,6 +72,7 @@ export function ItemDetailScreen() {
     saveDisposalClosure,
     disposeItem,
     patchItemTimestamps,
+    refresh,
   } = useAppData();
   const [moveSheetVisible, setMoveSheetVisible] = useState(false);
   const [batches, setBatches] = useState<Batch[]>([]);
@@ -79,20 +82,45 @@ export function ItemDetailScreen() {
   const [disposeModalVisible, setDisposeModalVisible] = useState(false);
   const [targetCpuModalVisible, setTargetCpuModalVisible] = useState(false);
   const [targetCpuDraft, setTargetCpuDraft] = useState("");
-  /** 服务类：在详情页修正购买/启用日期 */
+  /** 在详情页修正购买/启用日期 */
   const [svcDateField, setSvcDateField] = useState<null | "buy" | "opened">(null);
   const [svcIosDate, setSvcIosDate] = useState(() => new Date());
+  const [serviceRecords, setServiceRecords] = useState<ServiceUsageRecord[]>([]);
+  const [showAllServiceRecords, setShowAllServiceRecords] = useState(false);
+  const [checkInDate, setCheckInDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [checkInNote, setCheckInNote] = useState("");
+  const [checkInBusy, setCheckInBusy] = useState(false);
   const itemId: number = route.params?.itemId;
 
   const item = items.find((i) => i.id === itemId);
+  const displayedServiceRecords = showAllServiceRecords ? serviceRecords : serviceRecords.slice(0, 5);
   const depleted = item ? isConsumableDepleted(item) : false;
-  const itemEvents = events.filter((e) => e.item_id === itemId).slice(0, 8);
+  const itemEvents = events
+    .filter((e) => {
+      if (e.item_id !== itemId) return false;
+      return !(
+        item &&
+        getItemTypeCode(item) === 2 &&
+        ["记录使用", "补录打卡", "删除打卡", "撤销使用"].includes(e.event_type)
+      );
+    })
+    .slice(0, 8);
   const currentContainer = containers.find((c) => c.id === item?.container_id);
 
   useEffect(() => {
     if (!itemId) return;
     void getBatchesForItem(itemId).then(setBatches);
   }, [itemId, items, getBatchesForItem]);
+
+  const reloadServiceRecords = async () => {
+    if (!itemId) return;
+    setServiceRecords(await getServiceUsageRecords(itemId));
+  };
+
+  useEffect(() => {
+    if (!itemId || !item || getItemTypeCode(item) !== 2) return;
+    void reloadServiceRecords();
+  }, [itemId, item?.usage_count]);
 
   useEffect(() => {
     if (!item) return;
@@ -101,7 +129,7 @@ export function ItemDetailScreen() {
   }, [item?.id, item?.disposal_recovery, item?.disposal_note]);
 
   useEffect(() => {
-    if (!item || !svcDateField || getItemTypeCode(item as any) !== 2) return;
+    if (!item || !svcDateField) return;
     const base =
       svcDateField === "buy" ? item.buy_date : item.opened_date || item.buy_date;
     setSvcIosDate(new Date(`${dayPart(base, item.buy_date)}T12:00:00`));
@@ -271,8 +299,7 @@ export function ItemDetailScreen() {
         </Text>
         {typeCode === 2 && serviceDailyFloor != null && item.quantity_total != null && item.quantity_total > 0 ? (
           <Text style={[styles.line, item.status === "wish" && styles.lineWishMuted]}>
-            日均平摊底线: ¥{serviceDailyFloor.toFixed(2)}/天（¥{item.original_price.toFixed(2)} ÷ {item.quantity_total}{" "}
-            天权益；若每天都用时的理论下限）
+            日均平摊: ¥{serviceDailyFloor.toFixed(2)}/天
           </Text>
         ) : null}
         <Pressable style={styles.targetBtn} onPress={onEditTargetCpu}>
@@ -342,7 +369,19 @@ export function ItemDetailScreen() {
               {item.is_durable ? "使用日期" : "开封日期"}: {formatDateText(item.opened_date)}
             </Text>
             {item.is_durable ? (
-              <Text style={styles.line}>累计持有天数(估算): {holdDays} 天</Text>
+              <>
+                <Text style={styles.line}>累计持有天数(估算): {holdDays} 天</Text>
+                {item.status !== "wish" && item.status !== "disposed" ? (
+                  <View style={styles.dateEditRow}>
+                    <Pressable style={styles.dateEditBtn} onPress={() => setSvcDateField("buy")}>
+                      <Text style={styles.dateEditBtnText}>修改购买日期</Text>
+                    </Pressable>
+                    <Pressable style={styles.dateEditBtn} onPress={() => setSvcDateField("opened")}>
+                      <Text style={styles.dateEditBtnText}>修改使用日期</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+              </>
             ) : (
               <>
                 <Text style={styles.line}>PAO(开封后可用月数): {item.pao_months ?? "-"}</Text>
@@ -356,6 +395,102 @@ export function ItemDetailScreen() {
           </>
         )}
       </View>
+
+      {typeCode === 2 ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>打卡记录</Text>
+          <Text style={styles.lineMuted}>服务使用记录统一在详情页管理。</Text>
+          {item.status !== "wish" && item.status !== "disposed" ? (
+            <>
+              <Text style={styles.labelSmall}>打卡日期</Text>
+              <TextInput
+                style={styles.disposalInput}
+                value={checkInDate}
+                onChangeText={setCheckInDate}
+                placeholder="YYYY-MM-DD"
+              />
+              <Text style={styles.labelSmall}>备注（可选）</Text>
+              <TextInput
+                style={styles.disposalInput}
+                value={checkInNote}
+                onChangeText={setCheckInNote}
+                placeholder="例如：到店使用一次"
+              />
+              <Pressable
+                style={[styles.disposalSaveBtn, checkInBusy && { opacity: 0.6 }]}
+                disabled={checkInBusy}
+                onPress={async () => {
+                  const date = checkInDate.trim();
+                  if (!/^20\d{2}-\d{2}-\d{2}$/.test(date)) {
+                    Alert.alert("日期格式不正确", "请按 YYYY-MM-DD 填写。");
+                    return;
+                  }
+                  try {
+                    setCheckInBusy(true);
+                    await addServiceCheckIn(item.id, date, checkInNote.trim() || null);
+                    setCheckInNote("");
+                    await Promise.all([refresh(), reloadServiceRecords()]);
+                  } finally {
+                    setCheckInBusy(false);
+                  }
+                }}
+              >
+                <Text style={styles.disposalSaveBtnText}>{checkInBusy ? "保存中…" : "添加打卡"}</Text>
+              </Pressable>
+            </>
+          ) : null}
+          {serviceRecords.length === 0 ? (
+            <Text style={styles.lineMuted}>暂无打卡记录</Text>
+          ) : (
+            <>
+              <View style={styles.serviceRecordList}>
+                {displayedServiceRecords.map((record) => (
+                  <View key={record.id} style={styles.serviceRecordRow}>
+                    <View style={styles.serviceRecordBody}>
+                      <Text style={styles.serviceRecordDate}>{record.usage_date}</Text>
+                      {record.note?.trim() ? <Text style={styles.serviceRecordNote}>{record.note}</Text> : null}
+                    </View>
+                    <Pressable
+                      disabled={checkInBusy}
+                      hitSlop={8}
+                      onPress={() =>
+                        Alert.alert("删除打卡", `确认删除 ${record.usage_date} 的记录？`, [
+                          { text: "取消", style: "cancel" },
+                          {
+                            text: "删除",
+                            style: "destructive",
+                            onPress: async () => {
+                              try {
+                                setCheckInBusy(true);
+                                await removeServiceCheckIn(item.id, record.id);
+                                await Promise.all([refresh(), reloadServiceRecords()]);
+                              } finally {
+                                setCheckInBusy(false);
+                              }
+                            },
+                          },
+                        ])
+                      }
+                    >
+                      <Text style={styles.serviceRecordDelete}>删除</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+              {serviceRecords.length > 5 ? (
+                <Pressable
+                  style={styles.serviceRecordToggle}
+                  onPress={() => setShowAllServiceRecords((current) => !current)}
+                >
+                  <Text style={styles.serviceRecordToggleText}>
+                    {showAllServiceRecords ? "收起记录" : `查看全部 ${serviceRecords.length} 条`}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </>
+          )}
+        </View>
+      ) : null}
 
       {(item.is_misc_bundle ?? 0) === 1 && miscTagLines.length > 0 ? (
         <View style={styles.card}>
@@ -507,11 +642,7 @@ export function ItemDetailScreen() {
                 </Pressable>
               ) : null}
             </>
-          ) : item.is_durable ? (
-            <Pressable style={[styles.actionBtn, styles.actionBlue]} onPress={() => void markUse(item.id)}>
-              <Text style={[styles.actionText, styles.actionBlueText]}>记录使用</Text>
-            </Pressable>
-          ) : item.status === "stock" ? (
+          ) : item.is_durable ? null : item.status === "stock" ? (
             <Pressable style={[styles.actionBtn, styles.actionGreen]} onPress={() => void markOpen(item.id)}>
               <Text style={[styles.actionText, styles.actionGreenText]}>开封</Text>
             </Pressable>
@@ -653,7 +784,7 @@ export function ItemDetailScreen() {
         </Pressable>
       </Modal>
     </ScrollView>
-    {Platform.OS === "android" && svcDateField && typeCode === 2 ? (
+    {Platform.OS === "android" && svcDateField ? (
       <DateTimePicker
         value={new Date(`${dayPart(svcDateField === "buy" ? item.buy_date : item.opened_date, item.buy_date)}T12:00:00`)}
         mode="date"
@@ -668,11 +799,11 @@ export function ItemDetailScreen() {
         }}
       />
     ) : null}
-    {Platform.OS === "ios" && svcDateField && typeCode === 2 ? (
+    {Platform.OS === "ios" && svcDateField ? (
       <Modal visible transparent animationType="fade" onRequestClose={() => setSvcDateField(null)}>
         <Pressable style={styles.sheetMask} onPress={() => setSvcDateField(null)}>
           <Pressable style={styles.sheetCard} onPress={() => {}}>
-            <Text style={styles.sheetTitle}>{svcDateField === "buy" ? "修改购买日期" : "修改启用日期"}</Text>
+            <Text style={styles.sheetTitle}>{svcDateField === "buy" ? "修改购买日期" : item.is_durable ? "修改使用日期" : "修改启用日期"}</Text>
             <DateTimePicker
               value={svcIosDate}
               mode="date"
@@ -882,5 +1013,31 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   sheetCancelText: { color: colors.text, fontWeight: "800", fontSize: 17 },
+  serviceRecordList: {
+    marginTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  serviceRecordRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minHeight: 48,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  serviceRecordBody: { flex: 1, minWidth: 0 },
+  serviceRecordDate: { color: colors.text, fontWeight: "800", fontSize: 14 },
+  serviceRecordNote: { color: colors.textMuted, fontSize: 12, marginTop: 2 },
+  serviceRecordDelete: { color: "#B91C1C", fontWeight: "800", fontSize: 13, paddingVertical: 6, paddingHorizontal: 2 },
+  serviceRecordToggle: {
+    alignSelf: "flex-start",
+    marginTop: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: "#EAF1FF",
+  },
+  serviceRecordToggleText: { color: colors.primaryBlue, fontWeight: "800", fontSize: 13 },
 });
-

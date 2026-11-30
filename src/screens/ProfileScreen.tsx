@@ -22,15 +22,8 @@ import { ImageReviewModal } from "../components/ImageReviewModal";
 import { scheduleExpiryNotifications } from "../services/notifications/expiry";
 import {
   exportDatabaseZip,
-  exportDatabaseZipCompressed,
   parseImportZipFromBase64,
 } from "../services/backupZip";
-import {
-  clearSupabaseConfig,
-  getSupabaseConfig,
-  setSupabaseConfig,
-} from "../services/cloud/supabaseConfig";
-import { ensureSignedIn, pullLatestSnapshot, pushSnapshot } from "../services/cloud/sync";
 
 function levelFromItems(count: number): { lv: string; tag: string } {
   if (count >= 61) return { lv: "LV.5", tag: "仓主" };
@@ -73,8 +66,6 @@ export function ProfileScreen() {
     setExpiryWindowDays,
     lowStockThreshold,
     setLowStockThreshold,
-    dustDays,
-    setDustDays,
     user,
     updateProfile,
   } = useAppData();
@@ -84,26 +75,13 @@ export function ProfileScreen() {
   const [nameDraft, setNameDraft] = useState(user?.username ?? "");
   const [expiryWindowDraft, setExpiryWindowDraft] = useState(String(expiryWindowDays));
   const [lowStockDraft, setLowStockDraft] = useState(String(lowStockThreshold));
-  const [dustDraft, setDustDraft] = useState(String(dustDays));
   const [backupText, setBackupText] = useState<string>("");
   const [showBackup, setShowBackup] = useState(false);
   const [importText, setImportText] = useState<string>("");
   const [showImport, setShowImport] = useState(false);
-  const [supabaseUrlDraft, setSupabaseUrlDraft] = useState("");
-  const [supabaseAnonDraft, setSupabaseAnonDraft] = useState("");
-  const [cloudHint, setCloudHint] = useState<string>("");
 
   const level = useMemo(() => levelFromItems(items.length), [items.length]);
 
-  useEffect(() => {
-    void (async () => {
-      const cfg = await getSupabaseConfig();
-      if (!cfg) return;
-      setSupabaseUrlDraft(cfg.url);
-      setSupabaseAnonDraft(cfg.anonKey);
-      setCloudHint("已读取本地 Supabase 配置。");
-    })();
-  }, []);
 
   useEffect(() => {
     setExpiryWindowDraft(String(expiryWindowDays));
@@ -113,9 +91,6 @@ export function ProfileScreen() {
     setLowStockDraft(String(lowStockThreshold));
   }, [lowStockThreshold]);
 
-  useEffect(() => {
-    setDustDraft(String(dustDays));
-  }, [dustDays]);
 
   useEffect(() => {
     if (user?.username != null) setNameDraft(user.username);
@@ -169,22 +144,7 @@ export function ProfileScreen() {
       setBusy(true);
       const db = await import("../db/database");
       const snap = await db.exportSnapshot();
-      const categories = await db.getCategories();
-      const correctionRules = await db.getAllCorrectionRules();
-      const payload = {
-        version: 2,
-        exportedAt: new Date().toISOString(),
-        items: snap.items,
-        containers: snap.containers,
-        events: snap.events,
-        batches: snap.batches,
-        categories,
-        expiryWindowDays,
-        lowStockThreshold,
-        dustDays,
-        correctionRules,
-      };
-      const json = JSON.stringify(payload, null, 2);
+      const json = JSON.stringify(snap, null, 2);
       const path = FileSystem.documentDirectory + "tingstash-backup.json";
       await FileSystem.writeAsStringAsync(path, json, { encoding: FileSystem.EncodingType.UTF8 });
       setBackupText(json);
@@ -198,148 +158,13 @@ export function ProfileScreen() {
     }
   };
 
-  const saveSupabase = async () => {
-    const url = (supabaseUrlDraft ?? "").trim();
-    const anonKey = (supabaseAnonDraft ?? "").trim();
-    if (!url || !anonKey) {
-      Alert.alert("配置不完整", "请填写 Supabase Project URL 与 anon key。");
-      return;
-    }
-    try {
-      setBusy(true);
-      await setSupabaseConfig({ url, anonKey });
-      setCloudHint("已保存 Supabase 配置。");
-    } catch (e: any) {
-      Alert.alert("保存失败", e?.message ?? "未知错误");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const clearSupabase = async () => {
-    Alert.alert("清除云配置", "将清除本机保存的 Supabase URL / anon key。", [
-      { text: "取消", style: "cancel" },
-      {
-        text: "清除",
-        style: "destructive",
-        onPress: async () => {
-          try {
-            setBusy(true);
-            await clearSupabaseConfig();
-            setSupabaseUrlDraft("");
-            setSupabaseAnonDraft("");
-            setCloudHint("已清除 Supabase 配置。");
-          } finally {
-            setBusy(false);
-          }
-        },
-      },
-    ]);
-  };
-
-  const cloudSignIn = async () => {
-    try {
-      setBusy(true);
-      const r = await ensureSignedIn();
-      setCloudHint(`云端已登录（匿名）：${r.userId.slice(0, 8)}…`);
-    } catch (e: any) {
-      Alert.alert("云登录失败", e?.message ?? "未知错误");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const cloudPush = async () => {
-    try {
-      setBusy(true);
-      const db = await import("../db/database");
-      const snap = await db.exportSnapshot();
-      const categories = await db.getCategories();
-      const correctionRules = await db.getAllCorrectionRules();
-      const payload = {
-        version: 3,
-        exportedAt: new Date().toISOString(),
-        items: snap.items,
-        containers: snap.containers,
-        events: snap.events,
-        batches: snap.batches,
-        categories,
-        expiryWindowDays,
-        lowStockThreshold,
-        dustDays,
-        correctionRules,
-      };
-      await pushSnapshot(payload);
-      setCloudHint("已上传到云端（生成一条最新快照）。");
-      Alert.alert("上传成功", "云端已保存最新快照。");
-    } catch (e: any) {
-      Alert.alert("上传失败", e?.message ?? "未知错误");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const cloudPull = async () => {
-    try {
-      setBusy(true);
-      const row = await pullLatestSnapshot();
-      if (!row?.payload) {
-        Alert.alert("暂无云端快照", "请先在另一台设备/本机上传一次。");
-        return;
-      }
-      setBusy(false);
-      Alert.alert(
-        "从云端恢复",
-        "恢复会清空本地数据并以云端最新快照覆盖。建议先导出 ZIP 备份。",
-        [
-          { text: "取消", style: "cancel" },
-          {
-            text: "继续恢复",
-            style: "destructive",
-            onPress: async () => {
-              try {
-                setBusy(true);
-                const db = await import("../db/database");
-                await db.importSnapshot(row.payload);
-                await refresh();
-                setCloudHint(`已从云端恢复：${new Date(row.created_at).toLocaleString()}`);
-                Alert.alert("恢复完成", "已用云端最新快照覆盖本地。");
-              } catch (e: any) {
-                Alert.alert("恢复失败", e?.message ?? "未知错误");
-              } finally {
-                setBusy(false);
-              }
-            },
-          },
-        ]
-      );
-    } catch (e: any) {
-      Alert.alert("拉取失败", e?.message ?? "未知错误");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const exportZip = async () => {
     try {
       setBusy(true);
       const db = await import("../db/database");
       const snap = await db.exportSnapshot();
-      const categories = await db.getCategories();
-      const correctionRules = await db.getAllCorrectionRules();
-      const path = await exportDatabaseZip({
-        version: 3,
-        exportedAt: new Date().toISOString(),
-        items: snap.items,
-        containers: snap.containers,
-        events: snap.events,
-        batches: snap.batches,
-        categories,
-        expiryWindowDays,
-        lowStockThreshold,
-        dustDays,
-        correctionRules,
-      });
+      const path = await exportDatabaseZip(snap);
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(path);
       }
@@ -352,43 +177,6 @@ export function ProfileScreen() {
     }
   };
 
-  const exportZipCompressed = async () => {
-    try {
-      setBusy(true);
-      const db = await import("../db/database");
-      const snap = await db.exportSnapshot();
-      const categories = await db.getCategories();
-      const correctionRules = await db.getAllCorrectionRules();
-      const path = await exportDatabaseZipCompressed(
-        {
-          version: 3,
-          exportedAt: new Date().toISOString(),
-          items: snap.items,
-          containers: snap.containers,
-          events: snap.events,
-          batches: snap.batches,
-          categories,
-          expiryWindowDays,
-          lowStockThreshold,
-          dustDays,
-          correctionRules,
-        },
-        { maxWidth: 1280, quality: 0.7 }
-      );
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(path);
-      }
-      Alert.alert(
-        "压缩 ZIP 备份已生成",
-        "已按 1280px / quality 0.7 压缩图片后打包，通常会明显变小。"
-      );
-      return path;
-    } catch (e: unknown) {
-      Alert.alert("导出失败", friendlyExportError(e));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const clear = () => {
     Alert.alert("确认清空", "这会删除本地所有物品与事件。", [
@@ -431,26 +219,18 @@ export function ProfileScreen() {
     setExpiryWindowDraft(String(days));
   };
 
-  const saveStockDustSettings = async () => {
+  const saveLowStockSettings = async () => {
     const lowRaw = lowStockDraft.replace(/\D/g, "");
-    const dustRaw = dustDraft.replace(/\D/g, "");
     const lowN = lowRaw === "" ? 0 : parseInt(lowRaw, 10);
-    const dustN = dustRaw === "" ? 0 : parseInt(dustRaw, 10);
     if (!Number.isFinite(lowN) || lowN < 0 || lowN > 999) {
       Alert.alert("无效数值", "低库存阈值请输入 0～999（0 表示关闭）。");
-      return;
-    }
-    if (!Number.isFinite(dustN) || dustN < 0 || dustN > 365) {
-      Alert.alert("无效数值", "吃灰天数请输入 0～365（0 表示关闭）。");
       return;
     }
     try {
       setBusy(true);
       const savedLow = await setLowStockThreshold(lowN);
-      const savedDust = await setDustDays(dustN);
       setLowStockDraft(String(savedLow));
-      setDustDraft(String(savedDust));
-      Alert.alert("已保存", "低库存与吃灰阈值已更新，首页与通知重建时会使用新值。");
+      Alert.alert("已保存", "低库存阈值已更新，首页与通知重建时会使用新值。");
     } finally {
       setBusy(false);
     }
@@ -460,7 +240,7 @@ export function ProfileScreen() {
     try {
       setBusy(true);
       await scheduleExpiryNotifications(items);
-      Alert.alert("提醒已刷新", "已重建：PAO 到期提醒 + 次日 9:00 低库存/吃灰汇总（按当前阈值）。");
+      Alert.alert("提醒已刷新", "已重建：PAO 到期提醒 + 次日 9:00 低库存汇总（按当前阈值）。");
     } catch (e: unknown) {
       Alert.alert("提醒创建失败", friendlyExportError(e));
     } finally {
@@ -472,21 +252,8 @@ export function ProfileScreen() {
     try {
       setBusy(true);
       const parsed = JSON.parse(importText);
-      if (!parsed?.items || !parsed?.containers || !parsed?.events) {
-        throw new Error("备份 JSON 格式不正确：缺少 items/containers/events");
-      }
       const { importSnapshot } = await import("../db/database");
-      await importSnapshot({
-        items: parsed.items,
-        containers: parsed.containers,
-        events: parsed.events,
-        batches: parsed.batches,
-        categories: parsed.categories,
-        expiryWindowDays: parsed.expiryWindowDays ?? null,
-        lowStockThreshold: parsed.lowStockThreshold ?? null,
-        dustDays: parsed.dustDays ?? null,
-        correctionRules: parsed.correctionRules,
-      });
+      await importSnapshot(parsed);
       setShowImport(false);
       setImportText("");
       await refresh();
@@ -523,62 +290,6 @@ export function ProfileScreen() {
     }
   };
 
-  const estimateZip = async () => {
-    try {
-      setBusy(true);
-      const db = await import("../db/database");
-      const snap = await db.exportSnapshot();
-      const categories = await db.getCategories();
-      const correctionRules = await db.getAllCorrectionRules();
-      const { estimateZipExportSizeDual } = await import("../services/backupZip");
-      const est = await estimateZipExportSizeDual(
-        {
-          version: 3,
-          exportedAt: new Date().toISOString(),
-          items: snap.items,
-          containers: snap.containers,
-          events: snap.events,
-          batches: snap.batches,
-          categories,
-          expiryWindowDays,
-          lowStockThreshold,
-          dustDays,
-          correctionRules,
-        },
-        { maxWidth: 1280, quality: 0.7 }
-      );
-      const savedBytes = Math.max(0, est.original.totalBytes - est.compressed.totalBytes);
-      const savedPct =
-        est.original.totalBytes > 0
-          ? Math.round((savedBytes / est.original.totalBytes) * 100)
-          : 0;
-      Alert.alert(
-        "ZIP 导出体积预估",
-        [
-          `原图 ZIP 约：${prettySize(est.original.totalBytes)}`,
-          `- JSON：${prettySize(est.original.jsonBytes)}`,
-          `- 图片：${prettySize(est.original.imageBytes)}（${est.original.imageCount} 张）`,
-          "",
-          `压缩版 ZIP 粗略约：${prettySize(est.compressed.totalBytes)}`,
-          `- JSON：${prettySize(est.compressed.jsonBytes)}`,
-          `- 图片：${prettySize(est.compressed.imageBytes)}（按 1280px / q0.7 粗估）`,
-          "",
-          `预计可减少：${prettySize(savedBytes)}（约 ${savedPct}%）`,
-          est.original.missingImageCount > 0
-            ? `缺失图片：${est.original.missingImageCount} 张（导出会跳过）`
-            : "",
-          "",
-          "说明：压缩版为逐图按 1280px / q0.7 重编码后的估算值，最终 ZIP 体积可能有少量浮动。",
-        ]
-          .filter(Boolean)
-          .join("\n")
-      );
-    } catch (e: unknown) {
-      Alert.alert("预估失败", friendlyExportError(e));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <>
@@ -588,7 +299,6 @@ export function ProfileScreen() {
     >
       <View style={styles.hero}>
         <Text style={styles.heroTitle}>管家设置</Text>
-        <Text style={styles.heroSub}>本地数据 · 仅保存在本机</Text>
       </View>
 
       <View style={styles.identityCard}>
@@ -637,7 +347,6 @@ export function ProfileScreen() {
                 </Text>
               </Pressable>
             </View>
-            <Text style={styles.avatarHint}>点头像选图 → 可缩放预览 → 点「使用此图」保存</Text>
             {user?.avatar_path ? (
               <Pressable onPress={confirmRemoveAvatar} style={styles.removeAvatarHit}>
                 <Text style={styles.removeAvatarText}>移除当前头像</Text>
@@ -685,7 +394,6 @@ export function ProfileScreen() {
       <Text style={styles.sectionHeading}>提醒与临期</Text>
       <View style={styles.card}>
         <Text style={styles.cardTitle}>临期关注窗口</Text>
-        <Text style={styles.cardDesc}>剩余保质期在多少天内算「临期」（1～365 天）</Text>
         <View style={styles.presetRow}>
           {EXPIRY_PRESETS.map((d) => (
             <Pressable
@@ -730,11 +438,7 @@ export function ProfileScreen() {
       </View>
 
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>低库存 & 吃灰</Text>
-        <Text style={styles.cardDesc}>
-          低库存：使用中消耗品剩余量 ≤ 阈值时提醒（0 关闭）。吃灰：耐用品已开封但从未「记录使用」，且距开封 ≥
-          该天数（0 关闭）。
-        </Text>
+        <Text style={styles.cardTitle}>低库存</Text>
         <Text style={styles.fieldLabel}>低库存阈值（剩余量）</Text>
         <TextInput
           value={lowStockDraft}
@@ -744,18 +448,9 @@ export function ProfileScreen() {
           placeholderTextColor={colors.textMuted}
           style={styles.input}
         />
-        <Text style={styles.fieldLabel}>吃灰天数（天）</Text>
-        <TextInput
-          value={dustDraft}
-          onChangeText={setDustDraft}
-          keyboardType="number-pad"
-          placeholder="如 60，填 0 关闭"
-          placeholderTextColor={colors.textMuted}
-          style={styles.input}
-        />
         <Pressable
           disabled={busy}
-          onPress={() => void saveStockDustSettings()}
+          onPress={() => void saveLowStockSettings()}
           style={({ pressed }) => [styles.primaryBtn, busy && { opacity: 0.6 }, pressed && !busy && { opacity: 0.9 }]}
         >
           {busy ? (
@@ -788,7 +483,7 @@ export function ProfileScreen() {
           <Text style={styles.menuIcon}>🔔</Text>
           <View style={styles.menuBody}>
             <Text style={styles.menuTitle}>重建本地提醒</Text>
-            <Text style={styles.menuSub}>PAO 到期 + 次日 9:00 低库存/吃灰汇总</Text>
+            <Text style={styles.menuSub}>PAO 到期 + 次日 9:00 低库存汇总</Text>
           </View>
           <Text style={styles.chevron}>›</Text>
         </Pressable>
@@ -798,39 +493,13 @@ export function ProfileScreen() {
       <View style={styles.card}>
         <Pressable
           disabled={busy}
-          onPress={() => void estimateZip()}
-          style={({ pressed }) => [styles.menuRow, styles.menuRowBorder, pressed && { opacity: 0.85 }]}
-        >
-          <Text style={styles.menuIcon}>📏</Text>
-          <View style={styles.menuBody}>
-            <Text style={styles.menuTitle}>导出前预估体积</Text>
-            <Text style={styles.menuSub}>按当前数据估算 ZIP 总大小与图片占比</Text>
-          </View>
-          <Text style={styles.chevron}>›</Text>
-        </Pressable>
-
-        <Pressable
-          disabled={busy}
           onPress={() => void exportZip()}
           style={({ pressed }) => [styles.menuRow, styles.menuRowBorder, pressed && { opacity: 0.85 }]}
         >
           <Text style={styles.menuIcon}>🗜️</Text>
           <View style={styles.menuBody}>
-            <Text style={styles.menuTitle}>导出 ZIP（含图片）</Text>
+            <Text style={styles.menuTitle}>导出 ZIP</Text>
             <Text style={styles.menuSub}>JSON + media 目录，适合完整迁移</Text>
-          </View>
-          <Text style={styles.chevron}>›</Text>
-        </Pressable>
-
-        <Pressable
-          disabled={busy}
-          onPress={() => void exportZipCompressed()}
-          style={({ pressed }) => [styles.menuRow, styles.menuRowBorder, pressed && { opacity: 0.85 }]}
-        >
-          <Text style={styles.menuIcon}>🗜️</Text>
-          <View style={styles.menuBody}>
-            <Text style={styles.menuTitle}>导出 ZIP（压缩图片版）</Text>
-            <Text style={styles.menuSub}>统一压缩到 1280px / quality 0.7 后再打包</Text>
           </View>
           <Text style={styles.chevron}>›</Text>
         </Pressable>
@@ -842,7 +511,7 @@ export function ProfileScreen() {
         >
           <Text style={styles.menuIcon}>💾</Text>
           <View style={styles.menuBody}>
-            <Text style={styles.menuTitle}>导出 JSON 备份</Text>
+            <Text style={styles.menuTitle}>导出 JSON</Text>
             <Text style={styles.menuSub}>含物品、空间、事件（图片为路径）</Text>
           </View>
           <Text style={styles.chevron}>›</Text>
@@ -911,74 +580,13 @@ export function ProfileScreen() {
         >
           <Text style={styles.menuIcon}>📦</Text>
           <View style={styles.menuBody}>
-            <Text style={styles.menuTitle}>从 ZIP 导入（含图片）</Text>
+            <Text style={styles.menuTitle}>从 ZIP 导入</Text>
             <Text style={styles.menuSub}>从本地选择 backup.zip 一键恢复</Text>
           </View>
           <Text style={styles.chevron}>›</Text>
         </Pressable>
       </View>
 
-      <Text style={styles.sectionHeading}>云同步（Supabase · V2.1）</Text>
-      <View style={styles.card}>
-        <View style={styles.cloudPanel}>
-          <Text style={styles.fieldLabel}>SUPABASE PROJECT URL</Text>
-          <TextInput
-            value={supabaseUrlDraft}
-            onChangeText={setSupabaseUrlDraft}
-            placeholder="https://xxxxx.supabase.co"
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={styles.cloudInput}
-          />
-          <Text style={[styles.fieldLabel, { marginTop: 10 }]}>SUPABASE ANON KEY</Text>
-          <TextInput
-            value={supabaseAnonDraft}
-            onChangeText={setSupabaseAnonDraft}
-            placeholder="eyJhbGciOi..."
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            secureTextEntry
-            style={styles.cloudInput}
-          />
-          {cloudHint?.trim() ? <Text style={styles.cloudHint}>{cloudHint.trim()}</Text> : null}
-          <View style={styles.cloudActions}>
-            <Pressable disabled={busy} onPress={() => void saveSupabase()} style={({ pressed }) => [styles.ghostBtn, pressed && { opacity: 0.9 }]}>
-              <Text style={styles.ghostBtnText}>保存配置</Text>
-            </Pressable>
-            <Pressable disabled={busy} onPress={() => void cloudSignIn()} style={({ pressed }) => [styles.primaryBtnSm, pressed && { opacity: 0.9 }]}>
-              <Text style={styles.primaryBtnText}>登录</Text>
-            </Pressable>
-          </View>
-          <View style={[styles.cloudActions, { marginTop: 10 }]}>
-            <Pressable
-              disabled={busy}
-              onPress={() => void cloudPush()}
-              style={({ pressed }) => [styles.menuRowBtn, pressed && { opacity: 0.9 }]}
-            >
-              <Text style={styles.menuRowBtnText}>上传到云端（保存快照）</Text>
-            </Pressable>
-          </View>
-          <View style={[styles.cloudActions, { marginTop: 10 }]}>
-            <Pressable
-              disabled={busy}
-              onPress={() => void cloudPull()}
-              style={({ pressed }) => [styles.menuRowBtn, pressed && { opacity: 0.9 }]}
-            >
-              <Text style={styles.menuRowBtnText}>从云端恢复（覆盖本地）</Text>
-            </Pressable>
-          </View>
-          <View style={[styles.cloudActions, { marginTop: 10 }]}>
-            <Pressable disabled={busy} onPress={() => void clearSupabase()} style={({ pressed }) => [styles.dangerMiniBtn, pressed && { opacity: 0.9 }]}>
-              <Text style={styles.dangerMiniText}>清除云配置</Text>
-            </Pressable>
-          </View>
-          <Text style={styles.cloudFootnote}>
-            提示：当前为 V2.1 “快照式同步”（最新一条为准）。增量同步与冲突列表将放到 V2.2。
-          </Text>
-        </View>
-      </View>
 
       <Text style={styles.sectionHeading}>危险操作</Text>
       <View style={[styles.card, styles.dangerCard]}>
@@ -1099,6 +707,15 @@ const styles = StyleSheet.create({
   },
   dangerMiniText: { color: "#B91C1C", fontWeight: "900" },
   cloudFootnote: { marginTop: 12, color: colors.textMuted, fontSize: 12, lineHeight: 16, fontWeight: "600" },
+  syncStatusRow: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 4 },
+  syncStatusLabel: { fontSize: 12, fontWeight: "700", color: colors.textMuted },
+  syncStatusValue: { fontSize: 12, fontWeight: "800", color: colors.text },
+  syncStatusSyncing: { color: colors.primaryBlue },
+  syncStatusSuccess: { color: colors.growthGreen },
+  syncStatusError: { color: "#B91C1C" },
+  lastSyncTime: { fontSize: 11, color: colors.textMuted, marginTop: 2 },
+  syncError: { fontSize: 11, color: "#B91C1C", marginTop: 2 },
+  menuRowBtnDisabled: { opacity: 0.5 },
   /** 昵称旁保存：弱化为次要操作，避免与输入框抢视觉焦点 */
   nameSaveBtn: {
     paddingHorizontal: 10,

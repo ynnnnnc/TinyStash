@@ -8,7 +8,7 @@ type Props = {
   size?: number;
 };
 
-/** 优先实物图，否则代表 emoji，否则占位 📦 */
+/** 优先实物图，否则代表 emoji，否则占位 📦；实物图完整显示并以柔和同图背景填充留白。 */
 export function ItemCover({ imagePath, iconEmoji, size = 48 }: Props) {
   const s = size;
   const emoji = (iconEmoji ?? "").trim();
@@ -17,10 +17,17 @@ export function ItemCover({ imagePath, iconEmoji, size = 48 }: Props) {
   if (imagePath && !imageError) {
     return (
       <View style={[styles.wrap, { width: s, height: s, borderRadius: s * 0.22 }]}>
-        <Image 
-          source={{ uri: imagePath }} 
-          style={StyleSheet.absoluteFillObject} 
+        <Image
+          source={{ uri: imagePath }}
+          style={[StyleSheet.absoluteFillObject, styles.backdrop]}
           resizeMode="cover"
+          blurRadius={8}
+        />
+        <View style={[StyleSheet.absoluteFillObject, styles.tint]} />
+        <Image
+          source={{ uri: imagePath }}
+          style={StyleSheet.absoluteFillObject}
+          resizeMode="contain"
           onError={() => setImageError(true)}
         />
       </View>
@@ -44,9 +51,11 @@ const styles = StyleSheet.create({
   wrap: {
     overflow: "hidden",
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: "#F8FAFC",
+    borderColor: "#E2E8F0",
+    backgroundColor: "#E8EEF8",
   },
+  backdrop: { opacity: 0.46, transform: [{ scale: 1.16 }] },
+  tint: { backgroundColor: "rgba(15, 23, 42, 0.08)" },
   emojiWrap: {
     alignItems: "center",
     justifyContent: "center",

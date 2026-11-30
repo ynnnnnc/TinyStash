@@ -2,7 +2,7 @@ import { NavigationContainer } from "@react-navigation/native";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import * as Notifications from "expo-notifications";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -11,9 +11,6 @@ import { MainNavigator } from "./src/navigation/MainNavigator";
 import { navigationRef } from "./src/navigation/navigationRef";
 import { AppDataProvider, useAppData } from "./src/state/AppDataContext";
 import { colors } from "./src/theme/colors";
-
-/** 品牌开屏展示时长（毫秒），到点即进主页，不等待数据库 */
-const SPLASH_MS = 600;
 
 function handleNotificationNav(response: Notifications.NotificationResponse) {
   const data = response.notification.request.content.data as { itemId?: number; kind?: string } | undefined;
@@ -25,18 +22,6 @@ function handleNotificationNav(response: Notifications.NotificationResponse) {
   if (data?.kind === "digest") {
     (navigationRef as any).navigate("Tabs", { screen: "Insights" });
   }
-}
-
-function BrandedSplash() {
-  return (
-    <View style={styles.splashRoot} accessibilityLabel="开屏">
-      <Image
-        source={require("./assets/splash-paw.png")}
-        style={styles.splashImage}
-        resizeMode="contain"
-      />
-    </View>
-  );
 }
 
 function BootFailure({ message, onRetry }: { message: string; onRetry: () => void }) {
@@ -56,14 +41,11 @@ function BootFailure({ message, onRetry }: { message: string; onRetry: () => voi
 
 function AppShell() {
   const { bootError, retryBootstrap } = useAppData();
-  const [showSplash, setShowSplash] = useState(true);
   const [boundaryKey, setBoundaryKey] = useState(0);
   const lastNavKey = useRef<string>("");
 
   useEffect(() => {
     void SplashScreen.hideAsync().catch(() => {});
-    const t = setTimeout(() => setShowSplash(false), SPLASH_MS);
-    return () => clearTimeout(t);
   }, []);
 
   useEffect(() => {
@@ -84,10 +66,6 @@ function AppShell() {
     });
     return () => sub.remove();
   }, []);
-
-  if (showSplash) {
-    return <BrandedSplash />;
-  }
 
   if (bootError) {
     return <BootFailure message={bootError} onRetry={retryBootstrap} />;
@@ -128,13 +106,6 @@ export default function App() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.background },
-  splashRoot: {
-    flex: 1,
-    backgroundColor: colors.background,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  splashImage: { width: 220, height: 220 },
   bootRoot: {
     flex: 1,
     backgroundColor: colors.background,

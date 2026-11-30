@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRoute, useNavigation } from "@react-navigation/native";
 import { useAppData } from "../state/AppDataContext";
@@ -8,7 +8,6 @@ import { ScreenBackBar } from "../components/ScreenBackBar";
 import { ItemCover } from "../components/ItemCover";
 import { getItemCpu, getServiceDailyFloor } from "../utils/cpu";
 import { parseConsumeAmount } from "../utils/consumption";
-import { itemMatchesQuery } from "../utils/itemSearch";
 import { WarehouseItemSwipe } from "../components/WarehouseItemSwipe";
 import type { Item } from "../types";
 import { getItemTypeCode } from "../utils/itemType";
@@ -19,19 +18,12 @@ export function SpaceDetailScreen() {
   const { containers, items, batchSummaries, markOpen, markUse, markStatus, undoServiceUse, move, removeItem } = useAppData();
   const [moveSheetVisible, setMoveSheetVisible] = useState(false);
   const [moveItemId, setMoveItemId] = useState<number | null>(null);
-  const [query, setQuery] = useState("");
   const containerId: number = route.params?.containerId;
 
   const container = containers.find((c) => c.id === containerId);
   const list = items.filter(
     (i) => i.container_id === containerId && i.status !== "wish" && i.status !== "disposed"
   );
-  const normalizedQuery = query.trim().toLowerCase();
-  const filteredList = useMemo(() => {
-    if (!normalizedQuery) return list;
-    const spaceName = container?.name ?? null;
-    return list.filter((i) => itemMatchesQuery(i, normalizedQuery, { containerName: spaceName }));
-  }, [container?.name, list, normalizedQuery]);
   const batchSummaryByItemId = new Map(batchSummaries.map((s) => [s.item_id, s] as const));
 
   const promptConsumeItem = (item: Item) => {
@@ -70,28 +62,14 @@ export function SpaceDetailScreen() {
       <Text style={styles.title}>{container?.name ?? "空间详情"}</Text>
       <Text style={styles.subtitle}>
         共 {list.length} 件物品
-        {normalizedQuery ? ` · 筛选 ${filteredList.length} 件` : ""}
       </Text>
-      {list.length > 0 ? (
-        <TextInput
-          style={styles.search}
-          value={query}
-          onChangeText={setQuery}
-          placeholder="搜索本空间：名称/条码/清单标签"
-          placeholderTextColor="#94A3B8"
-        />
-      ) : null}
 
       {list.length === 0 ? (
         <View style={styles.emptyCard}>
           <Text style={styles.emptyText}>当前空间暂无物品，可在仓库中录入后自动归档到此空间。</Text>
         </View>
-      ) : filteredList.length === 0 ? (
-        <View style={styles.emptyCard}>
-          <Text style={styles.emptyText}>没有匹配「{query.trim()}」的物品，试试其他关键词。</Text>
-        </View>
       ) : (
-        filteredList.map((it) => (
+        list.map((it) => (
           <WarehouseItemSwipe
             key={it.id}
             item={it}
@@ -422,4 +400,3 @@ const styles = StyleSheet.create({
   },
   sheetCancelText: { color: colors.text, fontWeight: "800", fontSize: 17 },
 });
-
